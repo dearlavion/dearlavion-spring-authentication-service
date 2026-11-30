@@ -1,15 +1,30 @@
 # homelab-dev.yml
-# Build the image and ask the homelab to deploy it (to k8s-w1, via vm-runner).
+# Build the image and ask the homelab to deploy it (via vm-runner, to the VM and mode you pick).
 # Independent of dev.yml (the old VPS deploy): it pushes its own tags, so the two never overwrite
 # each other's image. The deploy itself runs in dearlavion/dearlavion-homelab, on its self-hosted
 # runner, because the homelab is on a private LAN that GitHub's servers cannot reach.
 name: Homelab DEV
 
+# MANUAL ONLY: pushing does not run this. Actions -> Homelab DEV -> Run workflow.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - dev
+    inputs:
+      vm_target:
+        description: "VM / node to deploy on"
+        required: true
+        type: choice
+        default: k8s-w1
+        options:
+          - k8s-w1
+          - k8s-w2
+      deploy_mode:
+        description: "normal = Docker on the VM | kube = in the k3s cluster, on that node"
+        required: true
+        type: choice
+        default: normal
+        options:
+          - normal
+          - kube
 
 permissions:
   contents: read
@@ -58,6 +73,8 @@ jobs:
       - name: Trigger the homelab deploy
         env:
           GH_TOKEN: ${{ secrets.HOMELAB_DISPATCH_TOKEN }}
+          VM_TARGET: ${{ inputs.vm_target }}
+          DEPLOY_MODE: ${{ inputs.deploy_mode }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::warning::Secret HOMELAB_DISPATCH_TOKEN is not set. Image pushed, but the homelab was not told to deploy."
@@ -66,5 +83,7 @@ jobs:
           gh workflow run homelab-services.yml \
             -R dearlavion/dearlavion-homelab \
             --ref dev \
-            -f service=auth-service
+            -f service=auth-service \
+            -f vm_target="$VM_TARGET" \
+            -f deploy_mode="$DEPLOY_MODE"
           echo "Triggered homelab-services (auth-service) for ${{ github.sha }}."
