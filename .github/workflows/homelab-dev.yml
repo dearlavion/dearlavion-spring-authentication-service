@@ -9,6 +9,14 @@ name: Homelab DEV
 on:
   workflow_dispatch:
     inputs:
+      deploy_mode:
+        description: "kube = in the k3s cluster (default) | normal = Docker on a VM"
+        required: true
+        type: choice
+        default: kube
+        options:
+          - kube
+          - normal
       vm_target:
         description: "kube: leave auto (scheduler picks the node). normal: VM for Docker (auto = k8s-w1)"
         required: true
@@ -18,14 +26,6 @@ on:
           - auto
           - k8s-w1
           - k8s-w2
-      deploy_mode:
-        description: "normal = Docker on the VM | kube = in the k3s cluster"
-        required: true
-        type: choice
-        default: normal
-        options:
-          - normal
-          - kube
 
 permissions:
   contents: read
