@@ -21,16 +21,16 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 /**
- * Password reset by email. Superadmins (the security tenant) get the email from this service ({@link ResetMailer});
- * project tenants keep the RESET_PASSWORD event that notification-service consumes.
+ * Password reset by email. Superadmins (the security tenant) and projects with a configured reset page get the email from
+ * this service ({@link ResetMailer}); other project tenants keep the RESET_PASSWORD event that notification-service consumes.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class PasswordResetService {
 
-    private static final int MIN_SUPERADMIN_PASSWORD = 8;
-    /** At most one superadmin reset email per account in this window (per instance), so the form can't flood an inbox. */
+    private static final int MIN_EMAILED_PASSWORD = 8;
+    /** At most one reset email per account in this window (per instance), so the form can't flood an inbox. */
     private static final Duration COOLDOWN = Duration.ofSeconds(60);
 
     private final UserService userService;
@@ -53,14 +53,16 @@ public class PasswordResetService {
             return;
         }
         String token = jwtTokenService.generatePasswordResetToken(user.getUsername(), customer, fingerprint(user));
-        if (!tenants.isSecurityTenant(customer)) {
+        String resetUrl = emailedResetUrl(customer);
+        if (resetUrl == null) {
             authService.sendResetPasswordEvent(user, token);
         } else if (!userService.canSignIn(user)) {
             log.info("Password reset email skipped: the account is inactive or not approved");
-        } else if (!claimSendSlot(user.getUsername())) {
+        } else if (!claimSendSlot(customer + "/" + user.getUsername())) {
             log.info("Password reset email skipped: one was already requested in the last {} seconds", COOLDOWN.toSeconds());
         } else {
-            mailer.send(user.getEmail(), user.getUsername(), token);
+            String subject = tenants.isSecurityTenant(customer) ? "Reset your Dear Lavion Security password" : "Reset your password";
+            mailer.send(user.getEmail(), user.getUsername(), token, resetUrl, subject);
         }
     }
 
@@ -73,15 +75,20 @@ public class PasswordResetService {
         User user = userService.loadByUsernameOrThrow(claims.customer(), claims.username());
         // A superadmin link is always single-use; a project token without a fingerprint (v1/v2) is still accepted.
         if (claims.fingerprint() == null ? superadmin : !claims.fingerprint().equals(fingerprint(user))) throw invalid();
-        if (superadmin && newPassword.length() < MIN_SUPERADMIN_PASSWORD) {
-            throw new BadRequestException("Password must be at least " + MIN_SUPERADMIN_PASSWORD + " characters");
+        if (emailedResetUrl(claims.customer()) != null && newPassword.length() < MIN_EMAILED_PASSWORD) {
+            throw new BadRequestException("Password must be at least " + MIN_EMAILED_PASSWORD + " characters");
         }
         if (!userService.replacePassword(claims.customer(), user, newPassword)) throw invalid();
     }
 
-    private boolean claimSendSlot(String username) {
+    /** The reset page this service emails a tenant's users to, or null if the tenant's emails are sent elsewhere. */
+    private String emailedResetUrl(String customer) {
+        return tenants.isSecurityTenant(customer) ? mailer.securityResetUrl() : mailer.projectResetUrl(customer);
+    }
+
+    private boolean claimSendSlot(String account) {
         Instant now = Instant.now();
-        Instant slot = lastSent.compute(username, (k, last) -> last == null || last.plus(COOLDOWN).isBefore(now) ? now : last);
+        Instant slot = lastSent.compute(account, (k, last) -> last == null || last.plus(COOLDOWN).isBefore(now) ? now : last);
         return slot == now;
     }
 

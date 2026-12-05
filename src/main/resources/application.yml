@@ -56,6 +56,9 @@ app:
   # The superadmin dashboard's reset page; the emailed link is this plus #token=... . Always taken from configuration,
   # never from the request, so nobody can make the email point somewhere else.
   security-reset-url: ${SECURITY_RESET_URL:http://localhost:5174/reset-password}
+  # Projects whose users also get their reset email from this service: customer=reset-page pairs, comma separated, e.g.
+  # travelbesty=https://travelbesty.store/reset-password. Other projects keep the RESET_PASSWORD Kafka event.
+  project-reset-urls: ${PROJECT_RESET_URLS:}
   mail-from: ${MAIL_FROM:}
   # Shared secret other backends send (X-Service-Key) to look users up by id/username. Empty => disabled.
   service-key: ${SERVICE_KEY:}
