@@ -29,14 +29,15 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 
-/** Superadmin password reset by email, against an embedded mongod (no Docker needed) and a mocked mail server. */
+/** Password reset by email (superadmins and projects with a reset page), against an embedded mongod (no Docker needed) and a mocked mail server. */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "spring.autoconfigure.exclude=",
                 "spring.data.mongodb.uri=mongodb://localhost:27017/password-reset-test",
                 "de.flapdoodle.mongodb.embedded.version=7.0.14",
-                "app.customers=acme,security",
+                "app.customers=acme,shop,security",
+                "app.project-reset-urls=shop=http://shop.test/reset-password",
                 "app.security-tenant=security",
                 "app.kafka-enabled=false",
                 "app.google-enabled=false",
@@ -135,6 +136,41 @@ class PasswordResetFlowTest {
         ResponseEntity<Map> unknown = forgot("nobody@ui.test");
         assertThat(unknown.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(unknown.getBody().get("message")).isEqualTo("If an account exists, a reset link was sent.");
+        verify(mail, after(500).never()).send(any(SimpleMailMessage.class));
+    }
+
+    @Test
+    void aProjectWithAResetPageGetsTheEmailAndALinkThatWorksOnce() {
+        String name = "buyer" + UUID.randomUUID().toString().substring(0, 8);
+        String email = name + "@shop.test";
+        assertThat(call("/auth/register", HttpMethod.POST, Map.of("username", name, "email", email, "password", OLD),
+                tenant("shop")).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        assertThat(call("/auth/forgot-password", HttpMethod.POST, Map.of("email", email), tenant("shop")).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        ArgumentCaptor<SimpleMailMessage> sent = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mail, timeout(3000)).send(sent.capture());
+        assertThat(sent.getValue().getTo()).containsExactly(email);
+        assertThat(sent.getValue().getSubject()).isEqualTo("Reset your password");
+        String marker = "http://shop.test/reset-password#token=";
+        String text = sent.getValue().getText();
+        assertThat(text).contains(marker);
+        String token = text.substring(text.indexOf(marker) + marker.length()).split("\\s")[0];
+
+        assertThat(reset(token, "short").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(reset(token, NEW).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(call("/auth/login", HttpMethod.POST, Map.of("username", name, "password", NEW), tenant("shop"))
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(reset(token, "third-password-3").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void aProjectWithoutAResetPageIsNotEmailedFromHere() {
+        String name = "other" + UUID.randomUUID().toString().substring(0, 8);
+        String email = name + "@acme.test";
+        call("/auth/register", HttpMethod.POST, Map.of("username", name, "email", email, "password", OLD), tenant("acme"));
+        assertThat(call("/auth/forgot-password", HttpMethod.POST, Map.of("email", email), tenant("acme")).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
         verify(mail, after(500).never()).send(any(SimpleMailMessage.class));
     }
 

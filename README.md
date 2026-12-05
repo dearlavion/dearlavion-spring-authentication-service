@@ -170,12 +170,13 @@ keep working until they expire.
 First superadmin: add `security` to `CUSTOMERS`, then `POST /auth/register` with `X-Customer: security`, `X-Provision-Secret`, and
 `"activeProfile":"SUPERADMIN"`. Decisions are recorded in `audit_log` in the security tenant's database.
 
-### Superadmin password reset by email
+### Password reset by email
 
 `POST /auth/forgot-password` (`X-Customer: security`, `{"email"}`) emails a link to the dashboard's reset page, which calls
 `POST /auth/reset-password` `{token, newPassword}`. The link works once, expires after `JWT_RESET_EXPIRES_IN_SECONDS` (15 min),
 and a reset ends the account's cookie sessions (access tokens already issued last until they expire). The new password needs
-8+ characters, and at most one email per account per minute is sent (per instance). Other tenants still get the
+8+ characters, and at most one email per account per minute is sent (per instance). A project listed in
+`PROJECT_RESET_URLS` is emailed the same way, with a link to its own reset page. Other tenants still get the
 `RESET_PASSWORD` Kafka event. Reset tokens are refused as login tokens by this service, and `PATCH /auth/user/{username}`
 on the security tenant needs `X-Provision-Secret`.
 
@@ -185,6 +186,7 @@ on the security tenant needs `X-Provision-Secret`.
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | mail login (an app password for Gmail) |
 | `SMTP_AUTH`, `SMTP_STARTTLS` | both default `true` |
 | `MAIL_FROM` | sender; defaults to `SMTP_USERNAME` |
+| `PROJECT_RESET_URLS` | `customer=reset-page` pairs, comma separated, e.g. `travelbesty=https://travelbesty.store/reset-password`. Default empty |
 | `SECURITY_RESET_URL` | the dashboard's reset page, default `http://localhost:5174/reset-password`. Set it in every deployment |
 
 ## Events (Kafka)
