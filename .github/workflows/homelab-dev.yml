@@ -91,7 +91,7 @@ jobs:
           gh workflow run homelab-deploy-apps.yml \
             -R dearlavion/dearlavion-homelab \
             --ref dev \
-            -f service=security \
+            -f service=authentication-service \
             -f source_ref="$GITHUB_SHA" \
             -f vm_target="$VM_TARGET" \
             -f deploy_mode="$DEPLOY_MODE" \
