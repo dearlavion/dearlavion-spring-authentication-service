@@ -71,15 +71,21 @@ jobs:
 
       # Starts "homelab-deploy-apps" in the homelab repo for this service at this commit: the image built above
       # is found there, so it is not built again. Needs a token that can run workflows there
-      # (fine-grained PAT, repo dearlavion-homelab, permission Actions: read and write).
+      # (fine-grained PAT, repo dearlavion-homelab, permission Actions: read and write), and the secret
+      # DEARLAVION_BUILD_KEY, the same value as in the homelab repo.
       - name: Trigger the homelab deploy
         env:
           GH_TOKEN: ${{ secrets.HOMELAB_DISPATCH_TOKEN }}
           VM_TARGET: ${{ inputs.vm_target }}
           DEPLOY_MODE: ${{ inputs.deploy_mode }}
+          BUILD_KEY: ${{ secrets.DEARLAVION_BUILD_KEY }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::warning::Secret HOMELAB_DISPATCH_TOKEN is not set. Image pushed, but the homelab was not told to deploy."
+            exit 0
+          fi
+          if [ -z "$BUILD_KEY" ]; then
+            echo "::warning::Secret DEARLAVION_BUILD_KEY is not set in this repo. Image pushed, but the homelab was not told to deploy."
             exit 0
           fi
           gh workflow run homelab-deploy-apps.yml \
@@ -88,5 +94,6 @@ jobs:
             -f service=security \
             -f source_ref="$GITHUB_SHA" \
             -f vm_target="$VM_TARGET" \
-            -f deploy_mode="$DEPLOY_MODE"
+            -f deploy_mode="$DEPLOY_MODE" \
+            -f build_key="$BUILD_KEY"
           echo "Triggered homelab-deploy-apps (auth-service) for ${{ github.sha }}."
