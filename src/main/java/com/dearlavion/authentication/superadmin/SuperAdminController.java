@@ -24,7 +24,7 @@ import java.util.regex.Pattern;
 /**
  * Cross-project management for the security dashboard. Every route is behind {@link SuperAdminAuthFilter}. Unlike
  * /admin/users, the tenant is a path variable here: the superadmin's own token is scoped to the security tenant, and
- * the whole point is to act on the others (always checked against the CUSTOMERS allowlist by TenantService).
+ * the whole point is to act on the others (always checked against the known projects by TenantService).
  */
 @RestController
 @RequestMapping("/superadmin")
@@ -34,7 +34,10 @@ public class SuperAdminController {
     private static final List<Role> ADMIN_ROLES = List.of(Role.ADMIN, Role.STAFF);
     private static final int MAX_PAGE_SIZE = 100;
 
-    public record ProjectSummary(String customer, boolean enabled, long admins, long users, long pending) {}
+    public record CustomerSummary(String customer, String description, boolean enabled, long admins, long users, long pending,
+                                  int session, boolean configured) {}
+    /** {@code name} is only read when adding; {@code session} is in hours. */
+    public record CustomerRequest(String name, String description, Integer session) {}
     public record PendingAdmin(String customer, UserView user) {}
     public record ProjectUser(String customer, UserView user) {}
     public record ProjectUserPage(List<ProjectUser> items, long total, int page, int size) {}
@@ -50,34 +53,64 @@ public class SuperAdminController {
     private final AuditLog audit;
     private final AccessService access;
 
-    @GetMapping("/projects")
-    public List<ProjectSummary> projects() {
+    @GetMapping("/customers")
+    public List<CustomerSummary> customers() {
         return tenants.projects().stream().map(this::summary).toList();
+    }
+
+    @PostMapping("/customers")
+    public CustomerSummary addCustomer(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+                                       @RequestBody CustomerRequest body) {
+        if (body == null) throw new BadRequestException("Nothing to create");
+        String customer = tenants.addCustomer(body.name(), body.description(), body.session());
+        audit.record(actor.username(), "CUSTOMER_CREATE", customer, customer, null, "created");
+        return summary(customer);
+    }
+
+    /** Only the description and the session length can be edited. */
+    @PatchMapping("/customers/{customer}")
+    public CustomerSummary updateCustomer(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+                                          @PathVariable String customer, @RequestBody CustomerRequest body) {
+        tenants.assertCustomer(customer);
+        if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Not a customer");
+        if (body == null) throw new BadRequestException("Nothing to update");
+        String before = describe(customer);
+        tenants.updateCustomer(customer, body.description(), body.session());
+        audit.record(actor.username(), "CUSTOMER_UPDATE", customer, customer, before, describe(customer));
+        return summary(customer);
+    }
+
+    private String describe(String customer) {
+        var found = tenants.customer(customer);
+        return "session " + found.getSession() + "h, description " + (found.getDescription() == null ? "(none)" : found.getDescription());
     }
 
     /**
      * Switches a project's authentication on or off. While off, sign-in, sign-up, token refresh, /auth/verify and the
      * project's admin routes all answer 403 (or an invalid-token 401 for verify); this API still works on it.
      */
-    @PatchMapping("/projects/{customer}/enabled")
-    public ProjectSummary setEnabled(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+    @PatchMapping("/customers/{customer}/enabled")
+    public CustomerSummary setEnabled(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                                      @PathVariable String customer, @RequestBody Map<String, Boolean> body) {
         tenants.assertCustomer(customer);
         if (tenants.isSecurityTenant(customer)) throw new BadRequestException("The security tenant can't be switched off");
         if (body == null || body.get("enabled") == null) throw new BadRequestException("enabled is required");
         boolean enabled = body.get("enabled");
         boolean before = tenants.isEnabled(customer);
-        tenants.setEnabled(customer, enabled, actor.username());
+        tenants.setEnabled(customer, enabled);
         audit.record(actor.username(), enabled ? "PROJECT_ENABLE" : "PROJECT_DISABLE", customer, customer,
                 before ? "enabled" : "disabled", enabled ? "enabled" : "disabled");
         return summary(customer);
     }
 
-    private ProjectSummary summary(String customer) {
-        return new ProjectSummary(customer, tenants.isEnabled(customer),
-                userService.count(customer, ADMIN_ROLES, null),
-                userService.count(customer, List.of(Role.USER), null),
-                userService.count(customer, ADMIN_ROLES, ApprovalStatus.PENDING));
+    private CustomerSummary summary(String customer) {
+        var stored = tenants.customer(customer);
+        long admins = userService.count(customer, ADMIN_ROLES, null);
+        long users = userService.count(customer, List.of(Role.USER), null);
+        long pending = userService.count(customer, ADMIN_ROLES, ApprovalStatus.PENDING);
+        tenants.saveCounts(customer, admins, users, pending);
+        return new CustomerSummary(customer, stored.getDescription(), tenants.isEnabled(customer), admins, users, pending,
+                stored.getSession(), tenants.isConfigured(customer));
     }
 
     /** {@code role} is ADMIN (ADMIN and STAFF together) or USER; omitted means everyone. */

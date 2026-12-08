@@ -27,7 +27,7 @@ import java.util.HexFormat;
 public class SessionService {
 
     /** The JSON body plus the raw refresh token destined for the cookie. */
-    public record Session(SessionResponse response, String refreshToken) {}
+    public record Session(SessionResponse response, String refreshToken, Duration ttl) {}
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -40,15 +40,22 @@ public class SessionService {
     @Value("${app.session-refresh-ttl-days}")
     private long refreshTtlDays;
 
-    public Duration refreshTtl() {
-        return Duration.ofDays(refreshTtlDays);
+    /**
+     * How long a session lasts without being refreshed: the project's own session length. Superadmins aren't a project,
+     * so the security tenant keeps the configured refresh TTL.
+     */
+    public Duration refreshTtl(String customer) {
+        return tenants.isSecurityTenant(customer) ? Duration.ofDays(refreshTtlDays) : tenants.sessionLength(customer);
     }
 
     public Session start(User user, String customer) {
         String raw = newOpaqueToken();
-        tenants.db(customer).insert(new RefreshToken(user.getId(), sha256(raw), Instant.now().plus(refreshTtl())));
-        String token = jwtTokenService.generateToken(user.getUsername(), customer, user.getId(), accessTtlSeconds);
-        return new Session(new SessionResponse(token, accessTtlSeconds, profile(user, customer)), raw);
+        var db = tenants.db(customer);
+        Duration ttl = refreshTtl(customer);
+        db.insert(new RefreshToken(user.getId(), sha256(raw), Instant.now().plus(ttl)));
+        long accessTtl = Math.min(accessTtlSeconds, ttl.toSeconds());
+        String token = jwtTokenService.generateToken(user.getUsername(), customer, user.getId(), accessTtl);
+        return new Session(new SessionResponse(token, accessTtl, profile(user, customer)), raw, ttl);
     }
 
     /** Rotates: the presented token is revoked and a new session issued. */

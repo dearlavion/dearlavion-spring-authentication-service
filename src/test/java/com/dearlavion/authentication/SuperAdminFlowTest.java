@@ -457,6 +457,10 @@ class SuperAdminFlowTest {
         assertThat(call(HttpMethod.POST, rolesPath("other"), null, root, Map.of("name", unique("No"), "permissionKeys", List.of(name))).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(permissions(root, "&customer=other")).extracting(p -> p.get("id")).contains("BASIC_READ").doesNotContain(name);
+        // The project filter leaves out what is open to every project.
+        assertThat(permissions(root, "&project=acme&q=" + name)).extracting(p -> p.get("id")).containsExactly(name);
+        assertThat(permissions(root, "&project=acme")).extracting(p -> p.get("id")).doesNotContain("BASIC_READ");
+        assertThat(permissions(root, "&project=other")).extracting(p -> p.get("id")).doesNotContain(name);
 
         String roleId = createRole(root, "acme", unique("Linker"), "USER", List.of(name));
         String path = PERMISSIONS + "/" + name;
@@ -568,12 +572,28 @@ class SuperAdminFlowTest {
                 .containsExactly("defaults/" + tag + "D");
     }
 
+    @Test
+    void aSuperadminCanAddAndEditACustomer() {
+        String root = superadminToken();
+        String name = unique("c-");
+        ResponseEntity<Map> added = call(HttpMethod.POST, "/superadmin/customers", null, root, Map.of("name", name));
+        assertThat(added.getBody()).containsEntry("enabled", false).containsEntry("session", 12).containsEntry("configured", false);
+        assertThat(call(HttpMethod.POST, "/superadmin/customers", null, root, Map.of("name", name)).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(call(HttpMethod.POST, "/superadmin/customers", null, root, Map.of("name", "Not Valid")).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        String path = "/superadmin/customers/" + name;
+        assertThat(call(HttpMethod.PATCH, path, null, root, Map.of("description", "Shop", "session", 2)).getBody())
+                .containsEntry("description", "Shop").containsEntry("session", 2);
+        assertThat(status(HttpMethod.PATCH, path, null, root, Map.of("session", 0))).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(tenants.defaultsDb().findById(name, Document.class, "customers").keySet())
+                .containsExactlyInAnyOrder("_id", "description", "admins", "users", "request", "authentication", "session");
+    }
+
     private static List<String> roleNames(List<?> items) {
         return items.stream().map(i -> (((Map) i).get("customer") == null ? "defaults" : ((Map) i).get("customer")) + "/" + ((Map) ((Map) i).get("role")).get("name")).map(String::valueOf).toList();
     }
 
     private ResponseEntity<Map> setProjectEnabled(String root, String customer, boolean enabled) {
-        return call(HttpMethod.PATCH, "/superadmin/projects/" + customer + "/enabled", null, root, Map.of("enabled", enabled));
+        return call(HttpMethod.PATCH, "/superadmin/customers/" + customer + "/enabled", null, root, Map.of("enabled", enabled));
     }
 
     @Test
@@ -608,7 +628,7 @@ class SuperAdminFlowTest {
             assertThat(login("acme", unique("nobody")).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
 
             // The superadmin still sees and manages the disabled project.
-            ResponseEntity<List> projects = callList("/superadmin/projects", root);
+            ResponseEntity<List> projects = callList("/superadmin/customers", root);
             assertThat(projects.getBody()).anySatisfy(p -> assertThat((Map) p).containsEntry("customer", "other").containsEntry("enabled", false));
             assertThat(status(HttpMethod.GET, "/superadmin/projects/other/users", null, root, null)).isEqualTo(HttpStatus.OK);
         } finally {
@@ -624,10 +644,10 @@ class SuperAdminFlowTest {
         String root = superadminToken();
         assertThat(setProjectEnabled(root, "security", false).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(setProjectEnabled(root, "nope", false).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(status(HttpMethod.PATCH, "/superadmin/projects/acme/enabled", null, root, Map.of())).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(status(HttpMethod.PATCH, "/superadmin/customers/acme/enabled", null, root, Map.of())).isEqualTo(HttpStatus.BAD_REQUEST);
         String projectAdmin = unique("pa");
         register("acme", projectAdmin, "ADMIN", true);
-        assertThat(status(HttpMethod.PATCH, "/superadmin/projects/acme/enabled", null, token("acme", projectAdmin), Map.of("enabled", false)))
+        assertThat(status(HttpMethod.PATCH, "/superadmin/customers/acme/enabled", null, token("acme", projectAdmin), Map.of("enabled", false)))
                 .isEqualTo(HttpStatus.FORBIDDEN);
         // Still enabled: the admin's own token keeps working.
         assertThat(status(HttpMethod.GET, "/admin/users", null, token("acme", projectAdmin), null)).isEqualTo(HttpStatus.OK);
@@ -661,27 +681,27 @@ class SuperAdminFlowTest {
 
     @Test
     void superadminRoutesAreForSuperadminsOfTheSecurityTenantOnly() {
-        assertThat(status(HttpMethod.GET, "/superadmin/projects", null, null, null)).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(status(HttpMethod.GET, "/superadmin/customers", null, null, null)).isEqualTo(HttpStatus.UNAUTHORIZED);
 
         // ADMIN registered with the provision secret in a project: valid token, wrong role and tenant.
         String projectAdmin = unique("pa");
         register("acme", projectAdmin, "ADMIN", true);
-        assertThat(status(HttpMethod.GET, "/superadmin/projects", null, token("acme", projectAdmin), null)).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(status(HttpMethod.GET, "/superadmin/customers", null, token("acme", projectAdmin), null)).isEqualTo(HttpStatus.FORBIDDEN);
 
         // SUPERADMIN is only grantable in the security tenant; elsewhere the role falls back to USER.
         String fake = unique("fake");
         register("acme", fake, "SUPERADMIN", true);
         ResponseEntity<Map> fakeLogin = login("acme", fake);
         assertThat((Map<String, Object>) fakeLogin.getBody().get("user")).containsEntry("activeProfile", "USER");
-        assertThat(status(HttpMethod.GET, "/superadmin/projects", null, token("acme", fake), null)).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(status(HttpMethod.GET, "/superadmin/customers", null, token("acme", fake), null)).isEqualTo(HttpStatus.FORBIDDEN);
 
         // An ADMIN of the security tenant is not a SUPERADMIN either.
         String securityAdmin = unique("sa");
         register("security", securityAdmin, "ADMIN", true);
-        assertThat(status(HttpMethod.GET, "/superadmin/projects", null, token("security", securityAdmin), null)).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(status(HttpMethod.GET, "/superadmin/customers", null, token("security", securityAdmin), null)).isEqualTo(HttpStatus.FORBIDDEN);
 
         String root = superadminToken();
-        ResponseEntity<List> projects = callList("/superadmin/projects", root);
+        ResponseEntity<List> projects = callList("/superadmin/customers", root);
         assertThat(projects.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(projects.getBody()).extracting(p -> ((Map) p).get("customer")).containsExactlyInAnyOrder("acme", "other");
     }

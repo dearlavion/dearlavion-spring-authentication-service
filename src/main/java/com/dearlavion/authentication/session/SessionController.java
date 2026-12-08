@@ -87,7 +87,7 @@ public class SessionController {
 
     private ResponseEntity<SessionResponse> withCookie(SessionService.Session session) {
         return ResponseEntity.status(HttpStatus.OK)
-                .header(HttpHeaders.SET_COOKIE, cookie(session.refreshToken(), sessions.refreshTtl()).toString())
+                .header(HttpHeaders.SET_COOKIE, cookie(session.refreshToken(), session.ttl()).toString())
                 .body(session.response());
     }
 

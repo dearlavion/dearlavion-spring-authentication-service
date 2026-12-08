@@ -186,7 +186,9 @@ public class AuthController {
         AuthStrategy strategy = authService.resolve(type);
         User user = strategy.authenticate(request, customer);
         userService.assertCanSignIn(user);
-        String token = jwtTokenService.generateToken(user.getUsername(), customer, user.getId(), jwtExpiresInSeconds);
+        // A project's token lasts its session length; superadmin tokens keep the configured lifetime.
+        long ttl = tenants.isSecurityTenant(customer) ? jwtExpiresInSeconds : tenants.sessionLength(customer).toSeconds();
+        String token = jwtTokenService.generateToken(user.getUsername(), customer, user.getId(), ttl);
         return new LoginResponse(token, authMapper.toLoginUserView(user, customer));
     }
 

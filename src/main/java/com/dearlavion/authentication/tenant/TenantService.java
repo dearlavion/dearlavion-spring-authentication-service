@@ -3,6 +3,7 @@ package com.dearlavion.authentication.tenant;
 import com.dearlavion.authentication.access.AccessService;
 import com.dearlavion.authentication.access.PermissionDef;
 import com.dearlavion.authentication.common.exception.BadRequestException;
+import com.dearlavion.authentication.common.exception.ConflictException;
 import com.dearlavion.authentication.common.exception.ForbiddenException;
 import com.dearlavion.authentication.session.RefreshToken;
 import com.dearlavion.authentication.superadmin.PermissionRole;
@@ -25,16 +26,20 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.index.Index;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -50,7 +55,8 @@ import java.util.stream.Collectors;
 public class TenantService {
 
     private final MongoClient mongoClient;
-    private final Set<String> allowedCustomers;
+    /** The CUSTOMERS setting; projects added from the dashboard come on top of it. */
+    private final Set<String> configuredCustomers;
     private final String securityTenant;
     private final ConcurrentMap<String, MongoTemplate> templates = new ConcurrentHashMap<>();
 
@@ -74,13 +80,18 @@ public class TenantService {
     };
 
     private static final long FLAG_TTL_MILLIS = 5_000;
+    private static final Pattern CUSTOMER_NAME = Pattern.compile("^[a-z][a-z0-9-]{1,22}$");
+    private static final Set<String> RESERVED_NAMES = Set.of("all", "defaults");
+    private static final int MAX_SESSION_HOURS = 720;
+    private record StoredCustomers(Set<String> names, long checkedAtMillis) {}
+    private volatile StoredCustomers stored;
     private final ConcurrentMap<String, Flag> flags = new ConcurrentHashMap<>();
 
     public TenantService(MongoClient mongoClient, @Value("${app.customers}") String customersCsv,
                          @Value("${app.security-tenant}") String securityTenant) {
         this.mongoClient = mongoClient;
         this.securityTenant = securityTenant;
-        this.allowedCustomers = Arrays.stream(customersCsv.split(","))
+        this.configuredCustomers = Arrays.stream(customersCsv.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .collect(Collectors.toSet());
@@ -100,14 +111,104 @@ public class TenantService {
         return customers().stream().filter(c -> !isSecurityTenant(c)).toList();
     }
 
-    /** Every tenant this instance serves, sorted. */
+    /** Every tenant this instance serves, sorted: the CUSTOMERS setting plus the customers added from the dashboard. */
     public List<String> customers() {
-        return allowedCustomers.stream().sorted().toList();
+        Set<String> all = new HashSet<>(configuredCustomers);
+        all.addAll(storedCustomers());
+        return all.stream().sorted().toList();
+    }
+
+    /** Whether the customer is listed in the CUSTOMERS setting. */
+    public boolean isConfigured(String customer) {
+        return configuredCustomers.contains(customer);
+    }
+
+    /** The ids in the customers collection, remembered briefly like the on/off flags. */
+    private Set<String> storedCustomers() {
+        long now = System.currentTimeMillis();
+        StoredCustomers cached = stored;
+        if (cached != null && now - cached.checkedAtMillis() < FLAG_TTL_MILLIS) return cached.names();
+        Set<String> names = template(securityTenant).findAll(Customer.class).stream().map(Customer::getId).collect(Collectors.toSet());
+        stored = new StoredCustomers(names, now);
+        return names;
+    }
+
+    /**
+     * A project's document. One listed in CUSTOMERS that has none yet gets it here, with authentication on (it is already in
+     * use) unless it had been switched off in the old {@code project_settings} collection.
+     */
+    public Customer customer(String name) {
+        MongoTemplate db = template(securityTenant);
+        Customer found = db.findById(name, Customer.class);
+        if (found != null) return found;
+        assertCustomer(name);
+        org.bson.Document old = db.findById(name, org.bson.Document.class, "project_settings");
+        boolean on = old == null || old.getBoolean("enabled", true);
+        try {
+            return db.insert(new Customer(name, null, 0, 0, 0, on, Customer.DEFAULT_SESSION_HOURS));
+        } catch (DuplicateKeyException e) {
+            return db.findById(name, Customer.class);
+        }
+    }
+
+    /** Adds a customer, with authentication off; its {@code authentication-<name>} database is created on first use. */
+    public String addCustomer(String name, String description, Integer sessionHours) {
+        String slug = name == null ? "" : name.trim();
+        // Atlas limits database names to 38 bytes, and "authentication-" takes 15.
+        if (!CUSTOMER_NAME.matcher(slug).matches() || RESERVED_NAMES.contains(slug)) {
+            throw new BadRequestException("Name must be 2-23 lowercase letters, numbers or dashes, starting with a letter");
+        }
+        if (customers().contains(slug)) throw new ConflictException("A customer named \"" + slug + "\" already exists");
+        Customer customer = new Customer(slug, cleanDescription(description), 0, 0, 0, false,
+                sessionHours == null ? Customer.DEFAULT_SESSION_HOURS : checkSession(sessionHours));
+        try {
+            template(securityTenant).insert(customer);
+        } catch (DuplicateKeyException e) {
+            throw new ConflictException("A customer named \"" + slug + "\" already exists");
+        }
+        stored = null;
+        return slug;
+    }
+
+    /** Changes the description and/or session length; {@code null} leaves a value as it is. */
+    public void updateCustomer(String name, String description, Integer sessionHours) {
+        customer(name);
+        Update update = new Update();
+        if (description != null) update.set("description", cleanDescription(description));
+        if (sessionHours != null) update.set("session", checkSession(sessionHours));
+        if (!update.getUpdateObject().isEmpty()) {
+            template(securityTenant).updateFirst(Query.query(Criteria.where("id").is(name)), update, Customer.class);
+        }
+    }
+
+    public void saveCounts(String name, long admins, long users, long request) {
+        template(securityTenant).updateFirst(Query.query(Criteria.where("id").is(name)),
+                new Update().set("admins", admins).set("users", users).set("request", request), Customer.class);
+    }
+
+    /** How long a session of this project lasts. */
+    public Duration sessionLength(String name) {
+        int hours = customer(name).getSession();
+        return Duration.ofHours(hours > 0 ? hours : Customer.DEFAULT_SESSION_HOURS);
+    }
+
+    private static int checkSession(int hours) {
+        if (hours < 1 || hours > MAX_SESSION_HOURS) {
+            throw new BadRequestException("Session must be between 1 and " + MAX_SESSION_HOURS + " hours");
+        }
+        return hours;
+    }
+
+    private static String cleanDescription(String description) {
+        if (description == null || description.isBlank()) return null;
+        if (description.trim().length() > 200) throw new BadRequestException("Description must be at most 200 characters");
+        return description.trim();
     }
 
     /** Throw 400 unless the customer is in the allowlist. Returns it for convenient chaining. */
     public String assertCustomer(String customer) {
-        if (customer == null || customer.isBlank() || !allowedCustomers.contains(customer)) {
+        if (customer == null || customer.isBlank()
+                || !(configuredCustomers.contains(customer) || storedCustomers().contains(customer))) {
             throw new BadRequestException("Unknown customer: " + (customer == null || customer.isBlank() ? "(none)" : customer));
         }
         return customer;
@@ -145,7 +246,7 @@ public class TenantService {
         });
     }
 
-    /** A MongoTemplate with Spring's defaults, except that permission documents get no {@code _class} field. */
+    /** A MongoTemplate with Spring's defaults, except that permission and customer documents get no {@code _class} field. */
     private MongoTemplate newTemplate(String database) {
         var factory = new SimpleMongoClientDatabaseFactory(mongoClient, database);
         var conversions = new MongoCustomConversions(List.of());
@@ -158,7 +259,7 @@ public class TenantService {
         converter.setTypeMapper(new DefaultMongoTypeMapper(DefaultMongoTypeMapper.DEFAULT_TYPE_KEY, context) {
             @Override
             public void writeType(TypeInformation<?> type, Bson sink) {
-                if (!PermissionDef.class.equals(type.getType())) super.writeType(type, sink);
+                if (!PermissionDef.class.equals(type.getType()) && !Customer.class.equals(type.getType())) super.writeType(type, sink);
             }
         });
         converter.afterPropertiesSet();
@@ -216,20 +317,21 @@ public class TenantService {
         return attributes != null && attributes.getAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE, RequestAttributes.SCOPE_REQUEST) != null;
     }
 
-    /** Whether the project's authentication is on. A project nobody has switched off has no setting and counts as enabled. */
+    /** Whether the project's authentication is on. */
     public boolean isEnabled(String customer) {
         long now = System.currentTimeMillis();
         Flag cached = flags.get(customer);
         if (cached != null && now - cached.checkedAtMillis() < FLAG_TTL_MILLIS) return cached.enabled();
-        ProjectSetting setting = template(securityTenant).findById(customer, ProjectSetting.class);
-        boolean enabled = setting == null || setting.isEnabled();
+        boolean enabled = customer(customer).isAuthentication();
         flags.put(customer, new Flag(enabled, now));
         return enabled;
     }
 
     /** Switches a project's authentication on or off. Takes effect at once on this instance; another instance picks it up within a few seconds. */
-    public void setEnabled(String customer, boolean enabled, String updatedBy) {
-        template(securityTenant).save(new ProjectSetting(customer, enabled, updatedBy, Instant.now()));
+    public void setEnabled(String customer, boolean enabled) {
+        customer(customer);
+        template(securityTenant).updateFirst(Query.query(Criteria.where("id").is(customer)),
+                Update.update("authentication", enabled), Customer.class);
         flags.put(customer, new Flag(enabled, System.currentTimeMillis()));
     }
 }

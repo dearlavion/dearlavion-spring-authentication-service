@@ -38,9 +38,13 @@ public class PermissionController {
     private final ScopeResolver scopes;
     private final AuditLog audit;
 
-    /** {@code customer}: omit for all, {@code *} for those open to every project, or a project for what its roles may use. */
+    /**
+     * {@code customer}: omit for all, {@code *} for those open to every project, or a project for what its roles may use.
+     * {@code project}: only those that name this project, leaving out the ones open to every project.
+     */
     @GetMapping
     public PermissionPage list(@RequestParam(required = false) String customer,
+                               @RequestParam(required = false) String project,
                                @RequestParam(required = false) String q,
                                @RequestParam(defaultValue = "0") int page,
                                @RequestParam(defaultValue = "20") int size) {
@@ -51,6 +55,9 @@ public class PermissionController {
             all.add(Criteria.where("projects").is(PermissionDef.ALL));
         } else if (customer != null && !customer.isBlank()) {
             all.add(Criteria.where("projects").in(PermissionDef.ALL, scopes.scope(customer)));
+        }
+        if (project != null && !project.isBlank()) {
+            all.add(Criteria.where("projects").is(scopes.scope(project)));
         }
         if (q != null && !q.isBlank()) {
             String pattern = ".*" + Pattern.quote(q.trim()) + ".*";
