@@ -25,7 +25,7 @@ public class ScopeResolver {
     public String scope(String customer) {
         if (customer == null || customer.isBlank()) return DEFAULTS;
         tenants.assertCustomer(customer);
-        if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Not a project");
+        if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Not a customer");
         return customer;
     }
 

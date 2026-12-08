@@ -190,7 +190,7 @@ public class RoleController {
     }
 
     private String nameClash(String scope, String name) {
-        return "A role named \"" + name + "\" already exists" + (ScopeResolver.DEFAULTS.equals(scope) ? " in a project or the defaults" : " here or in the defaults");
+        return "A role named \"" + name + "\" already exists" + (ScopeResolver.DEFAULTS.equals(scope) ? " in a customer or the defaults" : " here or in the defaults");
     }
 
     private RoleView view(String scope, PermissionRole r) {

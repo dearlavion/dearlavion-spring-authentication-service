@@ -144,7 +144,7 @@ public class SuperAdminController {
             projects = tenants.projects();
         } else {
             tenants.assertCustomer(customer);
-            if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Not a project");
+            if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Not a customer");
             projects = List.of(customer);
         }
         int pageSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
@@ -181,7 +181,7 @@ public class SuperAdminController {
     public UserView create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                            @PathVariable String customer, @RequestBody CreateUserRequest body) {
         tenants.assertCustomer(customer);
-        if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Create users in a project, not in the security tenant");
+        if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Create users in a customer, not in the security tenant");
         if (body == null) throw new BadRequestException("Nothing to create");
         String username = body.username() == null ? "" : body.username().trim().toLowerCase();
         String email = body.email() == null ? "" : body.email().trim().toLowerCase();

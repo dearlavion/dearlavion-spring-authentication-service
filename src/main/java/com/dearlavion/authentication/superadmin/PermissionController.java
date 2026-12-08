@@ -183,7 +183,7 @@ public class PermissionController {
         if (wanted == null) return new ArrayList<>();
         if (wanted.contains(PermissionDef.ALL)) return new ArrayList<>(List.of(PermissionDef.ALL));
         List<String> unknown = wanted.stream().filter(p -> !tenants.projects().contains(p) && !current.contains(p)).toList();
-        if (!unknown.isEmpty()) throw new BadRequestException("Unknown project: " + unknown.get(0));
+        if (!unknown.isEmpty()) throw new BadRequestException("Unknown customer: " + unknown.get(0));
         return new ArrayList<>(wanted.stream().distinct().sorted().toList());
     }
 

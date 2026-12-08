@@ -386,7 +386,7 @@ class SuperAdminFlowTest {
             assertThat(updateRole(root, null, adminId, Map.of("permissionKeys", List.of("BASIC_READ"))).getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(writeStatus(token)).isEqualTo(HttpStatus.FORBIDDEN);
         } finally {
-            updateRole(root, null, adminId, Map.of("permissionKeys", List.of("BASIC_READ", "BASIC_UPDATE", "BASIC_DELETE"), "description", "Full access to a project's admin area"));
+            updateRole(root, null, adminId, Map.of("permissionKeys", List.of("BASIC_READ", "BASIC_UPDATE", "BASIC_DELETE"), "description", "Full access to a customer's admin area"));
         }
         assertThat(writeStatus(token)).isEqualTo(HttpStatus.OK);
     }

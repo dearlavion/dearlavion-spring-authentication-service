@@ -75,7 +75,7 @@ public class TenantService {
 
     /** Default roles every project can assign. {name, description, accountType, permission keys}. Admin and User are built in. */
     private static final Object[][] BUILT_IN_ROLES = {
-            {"Admin", "Full access to a project's admin area", Role.ADMIN, List.of(AccessService.READ, AccessService.UPDATE, AccessService.DELETE)},
+            {"Admin", "Full access to a customer's admin area", Role.ADMIN, List.of(AccessService.READ, AccessService.UPDATE, AccessService.DELETE)},
             {"User", "A regular account with no admin access", Role.USER, List.<String>of()},
     };
 
@@ -223,7 +223,7 @@ public class TenantService {
     public MongoTemplate db(String customer) {
         assertCustomer(customer);
         if (!isSecurityTenant(customer) && !isSuperadminRequest() && !isEnabled(customer)) {
-            throw new ForbiddenException("Authentication is disabled for this project");
+            throw new ForbiddenException("Authentication is disabled for this customer");
         }
         return template(customer);
     }

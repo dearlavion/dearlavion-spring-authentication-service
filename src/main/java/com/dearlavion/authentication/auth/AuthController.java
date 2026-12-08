@@ -167,7 +167,7 @@ public class AuthController {
         if (request == null || isBlank(request.username()) || isBlank(request.email()) || isBlank(request.password())) {
             throw new BadRequestException("Username, email and password are required");
         }
-        if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Admin requests are for project tenants");
+        if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Admin requests are for customer tenants");
         User user = userService.registerAdminRequest(customer, request);
         return Map.of("message", "Request received, a superadmin will review it", "user", user.getUsername());
     }
