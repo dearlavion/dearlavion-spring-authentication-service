@@ -1,9 +1,11 @@
 package com.dearlavion.authservice.superadmin;
 
+import com.dearlavion.authservice.access.AccessService;
 import com.dearlavion.authservice.access.PermissionDef;
 import com.dearlavion.authservice.common.exception.BadRequestException;
 import com.dearlavion.authservice.common.exception.ConflictException;
 import com.dearlavion.authservice.common.exception.NotFoundException;
+import com.dearlavion.authservice.tenant.TenantService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
@@ -19,170 +21,171 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
-/**
- * The permission catalog for the security dashboard. A permission is either a <em>default</em> (no customer in the path, applies
- * to every project) or one project's own. Behind {@link SuperAdminAuthFilter} like the rest of /superadmin.
- */
+/** The permission catalog: one collection, each entry saying which projects may use it. Built-ins can't be changed. */
 @RestController
-@RequestMapping("/superadmin")
+@RequestMapping("/superadmin/permissions")
 @RequiredArgsConstructor
 public class PermissionController {
 
     private static final int MAX_PAGE_SIZE = 100;
-    private static final Pattern KEY = Pattern.compile("^[a-z][a-z0-9]*([._-][a-z0-9]+)*$");
+    private static final Pattern NAME = Pattern.compile("^[A-Za-z][A-Za-z0-9]*([._-][A-Za-z0-9]+)*$");
 
-    /** {@code key} is the permission's name and unique identifier; {@code description} is optional. */
-    public record PermissionRequest(String key, String description) {}
-    public record PermissionView(String id, String key, String description, boolean builtIn, long roleCount,
-                                 String createdBy, Instant createdAt) {}
-    /** {@code customer} is null for a default permission. */
-    public record ScopedPermission(String customer, PermissionView permission) {}
-    public record ScopedPermissionPage(List<ScopedPermission> items, long total, int page, int size) {}
+    /** {@code name} is saved as the id. */
+    public record PermissionRequest(String name, String description, List<String> projects) {}
+    public record PermissionPage(List<PermissionDef> items, long total, int page, int size) {}
 
+    private final TenantService tenants;
     private final ScopeResolver scopes;
     private final AuditLog audit;
 
-    @PostMapping({"/projects/{customer}/permissions", "/defaults/permissions"})
-    public PermissionView create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
-                                 @PathVariable(required = false) String customer, @RequestBody PermissionRequest body) {
-        String scope = scopes.scope(customer);
-        if (body == null) throw new BadRequestException("Nothing to create");
-        String key = cleanKey(body.key());
-        String description = body.description() == null || body.description().isBlank() ? null : body.description().trim();
-        if (description != null && description.length() > 200) throw new BadRequestException("Description is too long (200 characters at most)");
-        checkKeyFree(scope, key, null);
-        try {
-            PermissionDef saved = scopes.db(scope).insert(new PermissionDef(null, key, description, false, actor.username(), Instant.now()));
-            audit.record(actor.username(), "PERMISSION_CREATE", scopes.label(scope), key, null, description);
-            return view(scope, saved);
-        } catch (DuplicateKeyException e) {
-            throw new ConflictException("A permission named \"" + key + "\" already exists");
-        }
-    }
-
-    /** Permissions across scopes, ordered by scope (defaults first) then key. {@code customer=*} is only the defaults; a project shows the defaults plus its own. */
-    @GetMapping("/permissions")
-    public ScopedPermissionPage list(@RequestParam(required = false) String customer,
-                                     @RequestParam(required = false) String q,
-                                     @RequestParam(defaultValue = "0") int page,
-                                     @RequestParam(defaultValue = "20") int size) {
-        List<String> scopeNames = scopes.listScopes(customer);
+    /** {@code customer}: omit for all, {@code *} for those open to every project, or a project for what its roles may use. */
+    @GetMapping
+    public PermissionPage list(@RequestParam(required = false) String customer,
+                               @RequestParam(required = false) String q,
+                               @RequestParam(defaultValue = "0") int page,
+                               @RequestParam(defaultValue = "20") int size) {
         int pageSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
         int pageIndex = Math.max(0, page);
-        Criteria match = matching(q);
-
-        long total = 0;
-        long[] counts = new long[scopeNames.size()];
-        for (int i = 0; i < counts.length; i++) {
-            counts[i] = scopes.db(scopeNames.get(i)).count(Query.query(match), PermissionDef.class);
-            total += counts[i];
+        List<Criteria> all = new ArrayList<>();
+        if (ScopeResolver.DEFAULTS.equals(customer)) {
+            all.add(Criteria.where("projects").is(PermissionDef.ALL));
+        } else if (customer != null && !customer.isBlank()) {
+            all.add(Criteria.where("projects").in(PermissionDef.ALL, scopes.scope(customer)));
         }
-        List<ScopedPermission> items = new ArrayList<>();
-        for (ProjectPaging.Segment s : ProjectPaging.plan(scopeNames, counts, pageIndex, pageSize)) {
-            Query query = Query.query(match).with(Sort.by("key")).skip(s.skip()).limit(s.take());
-            scopes.db(s.project()).find(query, PermissionDef.class)
-                    .forEach(p -> items.add(new ScopedPermission(scopes.customerOf(s.project()), view(s.project(), p))));
+        if (q != null && !q.isBlank()) {
+            String pattern = ".*" + Pattern.quote(q.trim()) + ".*";
+            all.add(new Criteria().orOperator(Criteria.where("id").regex(pattern, "i"), Criteria.where("description").regex(pattern, "i")));
         }
-        return new ScopedPermissionPage(items, total, pageIndex, pageSize);
+        Criteria match = all.isEmpty() ? new Criteria() : new Criteria().andOperator(all);
+        MongoTemplate db = tenants.defaultsDb();
+        Query query = Query.query(match).with(Sort.by("id")).skip((long) pageIndex * pageSize).limit(pageSize);
+        return new PermissionPage(db.find(query, PermissionDef.class), db.count(Query.query(match), PermissionDef.class), pageIndex, pageSize);
     }
 
-    /**
-     * Renames a permission and/or edits its description. Roles link permissions by name, so a rename is carried into every role that
-     * links it (every project's, for a default permission); users keep their access, they just see the new name. Backends that
-     * check the old name have to be updated by hand. Built-in permissions can be re-described but not renamed.
-     */
-    @PatchMapping({"/projects/{customer}/permissions/{id}", "/defaults/permissions/{id}"})
-    public PermissionView update(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
-                                 @PathVariable(required = false) String customer, @PathVariable String id, @RequestBody PermissionRequest body) {
-        String scope = scopes.scope(customer);
-        MongoTemplate db = scopes.db(scope);
-        PermissionDef permission = db.findById(id, PermissionDef.class);
-        if (permission == null) throw new NotFoundException("Permission not found");
+    @PostMapping
+    public PermissionDef create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+                                @RequestBody PermissionRequest body) {
+        if (body == null) throw new BadRequestException("Nothing to create");
+        String name = cleanName(body.name());
+        checkNameFree(name, null);
+        PermissionDef permission = new PermissionDef(name, cleanDescription(body.description()), false,
+                cleanProjects(body.projects(), List.of()), actor.username(), Instant.now());
+        insert(permission);
+        record(actor, "PERMISSION_CREATE", name, null, summary(permission));
+        return permission;
+    }
+
+    @PatchMapping("/{id}")
+    public PermissionDef update(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+                                @PathVariable String id, @RequestBody PermissionRequest body) {
+        PermissionDef permission = editable(id);
         if (body == null) throw new BadRequestException("Nothing to update");
-        String before = permission.getKey() + (permission.getDescription() == null ? "" : " — " + permission.getDescription());
-        String oldKey = permission.getKey();
-
-        if (body.key() != null) {
-            String newKey = cleanKey(body.key());
-            if (!newKey.equals(oldKey)) {
-                if (permission.isBuiltIn()) throw new BadRequestException("Built-in permissions can't be renamed");
-                checkKeyFree(scope, newKey, id);
-                permission.setKey(newKey);
-            }
+        String before = summary(permission);
+        String name = body.name() == null || body.name().trim().equals(id) ? id : cleanName(body.name());
+        if (body.description() != null) permission.setDescription(cleanDescription(body.description()));
+        if (body.projects() != null) {
+            List<String> projects = cleanProjects(body.projects(), permission.getProjects());
+            permission.setProjects(projects);
+            checkStillAvailable(permission);
         }
-        if (body.description() != null) {
-            String description = body.description().trim();
-            if (description.length() > 200) throw new BadRequestException("Description is too long (200 characters at most)");
-            permission.setDescription(description.isEmpty() ? null : description);
-        }
-        try {
+        MongoTemplate db = tenants.defaultsDb();
+        if (name.equals(id)) {
             db.save(permission);
-        } catch (DuplicateKeyException e) {
-            throw new ConflictException("A permission named \"" + permission.getKey() + "\" already exists");
-        }
-        if (!permission.getKey().equals(oldKey)) {
-            Query linked = Query.query(Criteria.where("permissionKeys").is(oldKey));
-            Update rename = new Update().set("permissionKeys.$", permission.getKey());
-            for (String s : ScopeResolver.DEFAULTS.equals(scope) ? scopes.allScopes() : List.of(scope)) {
-                scopes.db(s).updateMulti(linked, rename, PermissionRole.class);
+        } else {
+            // An id can't change in Mongo: add the new one, point the roles at it, then remove the old one.
+            checkNameFree(name, id);
+            permission.setId(name);
+            insert(permission);
+            Query linked = Query.query(Criteria.where("permissionKeys").is(id));
+            Update rename = new Update().set("permissionKeys.$", name);
+            for (String scope : scopes.allScopes()) {
+                scopes.db(scope).updateMulti(linked, rename, PermissionRole.class);
             }
+            db.remove(Query.query(Criteria.where("id").is(id)), PermissionDef.class);
         }
-        audit.record(actor.username(), "PERMISSION_UPDATE", scopes.label(scope), permission.getKey(), before,
-                permission.getKey() + (permission.getDescription() == null ? "" : " — " + permission.getDescription()));
-        return view(scope, permission);
+        record(actor, "PERMISSION_UPDATE", name, before, summary(permission));
+        return permission;
     }
 
-    @DeleteMapping({"/projects/{customer}/permissions/{id}", "/defaults/permissions/{id}"})
+    @DeleteMapping("/{id}")
     public Map<String, String> delete(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
-                                      @PathVariable(required = false) String customer, @PathVariable String id) {
-        String scope = scopes.scope(customer);
-        MongoTemplate db = scopes.db(scope);
-        PermissionDef permission = db.findById(id, PermissionDef.class);
-        if (permission == null) throw new NotFoundException("Permission not found");
-        if (permission.isBuiltIn()) throw new BadRequestException("Built-in permissions can't be deleted");
-        long linked = roleCount(scope, permission.getKey());
+                                      @PathVariable String id) {
+        PermissionDef permission = editable(id);
+        long linked = 0;
+        for (String scope : scopes.allScopes()) linked += rolesLinking(scope, id);
         if (linked > 0) throw new ConflictException("Linked to " + linked + (linked == 1 ? " role" : " roles") + "; unlink it first");
-        db.remove(permission);
-        audit.record(actor.username(), "PERMISSION_DELETE", scopes.label(scope), permission.getKey(), permission.getDescription(), null);
+        tenants.defaultsDb().remove(permission);
+        record(actor, "PERMISSION_DELETE", id, summary(permission), null);
         return Map.of("message", "Permission deleted");
     }
 
-    /** Names are unique across the scopes they can meet in: a default name can't be used by any project, nor a project's by the defaults. */
-    private void checkKeyFree(String scope, String key, String excludeId) {
-        for (String peer : scopes.peers(scope)) {
-            PermissionDef found = scopes.db(peer).findOne(Query.query(Criteria.where("key").is(key)), PermissionDef.class);
-            if (found != null && !found.getId().equals(excludeId)) {
-                throw new ConflictException("A permission named \"" + key + "\" already exists" + (peer.equals(scope) ? "" : " in " + scopes.label(peer)));
+    private PermissionDef editable(String id) {
+        PermissionDef permission = tenants.defaultsDb().findById(id, PermissionDef.class);
+        if (permission == null) throw new NotFoundException("Permission not found");
+        if (permission.isBuiltIn()) throw new BadRequestException("Built-in permissions can't be changed or deleted");
+        return permission;
+    }
+
+    private void insert(PermissionDef permission) {
+        try {
+            tenants.defaultsDb().insert(permission);
+        } catch (DuplicateKeyException e) {
+            throw new ConflictException("A permission named \"" + permission.getId() + "\" already exists");
+        }
+    }
+
+    /** Names are unique ignoring case, so {@code orders.read} and {@code Orders.Read} can't both exist. */
+    private void checkNameFree(String name, String excludeId) {
+        Query query = Query.query(Criteria.where("id").regex("^" + Pattern.quote(name) + "$", "i"));
+        for (PermissionDef found : tenants.defaultsDb().find(query, PermissionDef.class)) {
+            if (!found.getId().equals(excludeId)) throw new ConflictException("A permission named \"" + found.getId() + "\" already exists");
+        }
+    }
+
+    /** Taking a project away is refused while one of that project's roles (or a default role, for ALL) still links it. */
+    private void checkStillAvailable(PermissionDef permission) {
+        for (String scope : scopes.allScopes()) {
+            String project = ScopeResolver.DEFAULTS.equals(scope) ? null : scope;
+            if (!permission.availableTo(project) && rolesLinking(scope, permission.getId()) > 0) {
+                throw new ConflictException("Still linked to a role in " + scopes.label(scope) + "; unlink it first");
             }
         }
     }
 
-    private static String cleanKey(String raw) {
-        String key = raw == null ? "" : raw.trim().toLowerCase();
-        if (key.length() < 2 || key.length() > 60 || !KEY.matcher(key).matches()) {
-            throw new BadRequestException("Name must be 2-60 lower-case letters, numbers, dots, dashes or underscores, like orders.read");
+    private long rolesLinking(String scope, String name) {
+        return scopes.db(scope).count(Query.query(Criteria.where("permissionKeys").is(name)), PermissionRole.class);
+    }
+
+    private static String cleanName(String raw) {
+        String name = raw == null ? "" : raw.trim();
+        if (name.length() < 2 || name.length() > 60 || !NAME.matcher(name).matches()) {
+            throw new BadRequestException("Name must be 2-60 letters, numbers, dots, dashes or underscores, like ORDERS_READ");
         }
-        return key;
+        if (AccessService.RENAMED.containsKey(name.toLowerCase())) throw new BadRequestException("\"" + name + "\" is a reserved name");
+        return name;
     }
 
-    /** Roles that link the key: a default permission can be linked by any role anywhere, a project's own only by its roles. */
-    private long roleCount(String scope, String key) {
-        Query query = Query.query(Criteria.where("permissionKeys").is(key));
-        long count = 0;
-        for (String s : ScopeResolver.DEFAULTS.equals(scope) ? scopes.allScopes() : List.of(scope)) {
-            count += scopes.db(s).count(query, PermissionRole.class);
-        }
-        return count;
+    private static String cleanDescription(String description) {
+        if (description == null || description.isBlank()) return null;
+        if (description.trim().length() > 200) throw new BadRequestException("Description is too long (200 characters at most)");
+        return description.trim();
     }
 
-    private PermissionView view(String scope, PermissionDef p) {
-        return new PermissionView(p.getId(), p.getKey(), p.getDescription(), p.isBuiltIn(), roleCount(scope, p.getKey()),
-                p.getCreatedBy(), p.getCreatedAt());
+    /** ALL or configured projects. A project already on the permission is kept even if it has left the configuration since. */
+    private List<String> cleanProjects(List<String> wanted, List<String> current) {
+        if (wanted == null) return new ArrayList<>();
+        if (wanted.contains(PermissionDef.ALL)) return new ArrayList<>(List.of(PermissionDef.ALL));
+        List<String> unknown = wanted.stream().filter(p -> !tenants.projects().contains(p) && !current.contains(p)).toList();
+        if (!unknown.isEmpty()) throw new BadRequestException("Unknown project: " + unknown.get(0));
+        return new ArrayList<>(wanted.stream().distinct().sorted().toList());
     }
 
-    private static Criteria matching(String q) {
-        if (q == null || q.isBlank()) return new Criteria();
-        String pattern = ".*" + Pattern.quote(q.trim()) + ".*";
-        return new Criteria().orOperator(Criteria.where("key").regex(pattern, "i"), Criteria.where("description").regex(pattern, "i"));
+    private void record(SuperAdminRequestUser actor, String action, String name, String before, String after) {
+        audit.record(actor.username(), action, scopes.label(ScopeResolver.DEFAULTS), name, before, after);
+    }
+
+    private static String summary(PermissionDef p) {
+        return p.getId() + " [" + String.join(", ", p.getProjects() == null ? List.of() : p.getProjects()) + "]"
+                + (p.getDescription() == null ? "" : " — " + p.getDescription());
     }
 }

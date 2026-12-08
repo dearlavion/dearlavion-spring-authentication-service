@@ -130,25 +130,28 @@ No token → 401; bad/expired token → 401; wrong role → 403.
 Powers `dearlavion-security-ui`. Superadmins live in a dedicated **security tenant** (`SECURITY_TENANT`, default
 `security`, which must also be in `CUSTOMERS`) and are the only accounts that can act across projects.
 
-**Model.** A *permission* is a named key (`orders.read`). A *role* ("Admin", "Simple User", "Guest"...) links permission keys and
-has an `accountType` that is **derived**, not set: a role linking any of `read`/`create`/`update`/`delete` is `ADMIN` (holders get the legacy `activeProfile` ADMIN and can reach a project's admin area), any other is `USER`. The built-in Admin and User roles keep theirs. A user holds a
+**Model.** A *permission* is a name (`orders.read`) stored as the document id. A *role* ("Admin", "Simple User", "Guest"...) links permission keys and
+has an `accountType` that is **derived**, not set: a role linking any of `BASIC_READ`/`BASIC_UPDATE`/`BASIC_DELETE` is `ADMIN` (holders get the legacy `activeProfile` ADMIN and can reach a project's admin area), any other is `USER`. The built-in Admin and User roles keep theirs. A user holds a
 role by id and their access is the role's permissions, live: editing a role changes everyone who has it.
 
-- **Defaults vs project's own.** Permissions and roles created with no customer are **defaults** (stored in the security tenant's
-  database) and every project inherits them, so nothing is set up twice. A project can also define its own. A default role can
-  only link default permissions; names and keys can't clash between the defaults and a project.
-- **Built-in roles.** `Admin` (account type ADMIN, links `read`, `create`, `update`, `delete`) and `User` (account type USER, no permissions) are default
+- **Permissions** live in one collection, `permission`, in the security tenant's database:
+  `{_id, description, builtIn, projects, createdBy, createdAt}`. `projects` is `["ALL"]`, a list of projects, or empty (no role can link it yet).
+- **Roles: defaults vs project's own.** Roles created with no customer are **defaults** (stored in the security tenant's database) and
+  every project inherits them. A default role can only link permissions open to `ALL`; a project's role also those listing that project.
+  Role names can't clash between the defaults and a project.
+- **Built-in roles.** `Admin` (account type ADMIN, links `BASIC_READ`, `BASIC_UPDATE`, `BASIC_DELETE`) and `User` (account type USER, no permissions) are default
   roles every project can assign. They can't be deleted, renamed or change account type, but what they grant and their description can
   be edited.
-- **Built in.** `read`, `create`, `update` and `delete` are default permissions that gate `/admin/**` on this service by request
-  type (GET/HEAD read, POST create, PUT/PATCH update, DELETE delete) and can't be deleted or renamed. The older generic `modify` was
-  split into `create` + `update` + `delete`; roles that linked it are migrated at startup.
-- **No role = legacy.** Accounts that predate roles keep their old access: ADMIN/STAFF get `read` and/or `create` + `update` + `delete` from
-  their stored READ/MODIFY/BOTH/NONE (none stored = both), a plain USER gets nothing.
+- **Built in.** `BASIC_READ`, `BASIC_UPDATE` and `BASIC_DELETE` (projects `ALL`) gate `/admin/**` on this service by request type
+  (GET/HEAD read, POST/PUT/PATCH update, DELETE delete) and can't be changed or deleted.
+- **Migration.** At startup the old `permissions` collections are copied into `permission` and renamed to `permissions_old`, and
+  roles linking `read`/`create`/`update`/`delete`/`modify` are rewritten to the `BASIC_*` names. Back up the database before the first start.
+- **No role = legacy.** Accounts that predate roles keep their old access: ADMIN/STAFF get `BASIC_READ` and/or `BASIC_UPDATE` +
+  `BASIC_DELETE` from their stored READ/MODIFY/BOTH/NONE (none stored = both), a plain USER gets nothing.
 - **Approval.** `POST /auth/admin-request` (`X-Customer`; `{username, email, password}`) creates an ADMIN with status `PENDING`; it
   can't sign in (login, refresh, `/auth/verify`, `/admin/**`) until a superadmin approves it **by giving it a role**.
 - **`POST /auth/verify`** returns `permissions` (the keys to check), `roleId`/`roleName`, and `permission` (the older
-  READ/MODIFY/BOTH/NONE view: any of create/update/delete counts as modify). The JWT doesn't carry them, so a change applies on the next verify.
+  READ/MODIFY/BOTH/NONE view: update or delete counts as modify). The JWT doesn't carry them, so a change applies on the next verify.
 - `/admin/users` doesn't let a project admin set roles (creating ignores the body's `activeProfile`, updating can't change it).
   `SUPERADMIN` can only be created in the security tenant (register with `X-Provision-Secret`).
 
@@ -159,7 +162,7 @@ role by id and their access is the role's permissions, live: editing a role chan
 |---|---|
 | Projects | `GET /projects`, `PATCH /projects/{customer}/enabled` `{enabled}` |
 | Users | `GET /projects/{customer}/users` (`role=ADMIN\|USER`, `status`, `q`, `page`, `size`), `GET /users` (all projects, or `customer`), `POST /projects/{customer}/users` `{username, email, password, roleId, firstname?, lastname?}`, `PATCH .../users/{username}/role` `{roleId}`, `PATCH .../users/{username}/approval` `{status, roleId}`, `PATCH .../users/{username}/active` |
-| Permissions | `POST /defaults/permissions`, `POST /projects/{customer}/permissions` (`{key, description?}`: the key is the permission's name and unique identifier), `GET /permissions` (`customer`: omit = all, `*` = defaults only, a project = defaults + its own; `q`, `page`, `size`), `PATCH .../permissions/{id}` (`{key?, description?}`; renaming also renames it in every role that links it, and built-ins can't be renamed), `DELETE .../permissions/{id}` (refused while a role links it) |
+| Permissions | `GET /permissions` (`customer`: omit = all, `*` = open to all projects, a project = what its roles may use; `q`, `page`, `size`), `POST /permissions` `{name, description?, projects?}`, `PATCH /permissions/{id}` (`{name?, description?, projects?}`; renaming updates every role that links it), `DELETE /permissions/{id}` (refused while a role links it) |
 | Roles | `POST /defaults/roles`, `POST /projects/{customer}/roles` (`{name, description?, permissionKeys}`), `GET /roles` (same filters), `PATCH .../roles/{id}` (any field), `DELETE .../roles/{id}` (refused while users hold it) |
 | Other | `GET /approvals`, `GET /audit` |
 

@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -25,10 +26,17 @@ import java.util.TreeSet;
 @RequiredArgsConstructor
 public class AccessService {
 
-    public static final String READ = "read";
-    public static final String CREATE = "create";
-    public static final String UPDATE = "update";
-    public static final String DELETE = "delete";
+    public static final String READ = "BASIC_READ";
+    public static final String UPDATE = "BASIC_UPDATE";
+    public static final String DELETE = "BASIC_DELETE";
+
+    /** The built-in names used before, and what replaced each. They can't be used for new permissions. */
+    public static final Map<String, List<String>> RENAMED = Map.of(
+            "read", List.of(READ),
+            "create", List.of(UPDATE),
+            "update", List.of(UPDATE),
+            "delete", List.of(DELETE),
+            "modify", List.of(UPDATE, DELETE));
 
     private final TenantService tenants;
 
@@ -64,16 +72,15 @@ public class AccessService {
         if (profile == Role.ADMIN || profile == Role.STAFF) {
             Permission legacy = user.effectivePermission();
             if (legacy.canRead()) keys.add(READ);
-            if (legacy.canModify()) keys.addAll(Set.of(CREATE, UPDATE, DELETE));
+            if (legacy.canModify()) keys.addAll(Set.of(UPDATE, DELETE));
         }
         return keys;
     }
 
-    /** The permission an /admin request needs: by HTTP method, GET/HEAD read, POST create, DELETE delete, anything else (PUT, PATCH) update. */
+    /** The permission an /admin request needs: by HTTP method, GET/HEAD read, DELETE delete, anything else (POST, PUT, PATCH) update. */
     public static String requiredFor(String method) {
         return switch (method.toUpperCase()) {
             case "GET", "HEAD" -> READ;
-            case "POST" -> CREATE;
             case "DELETE" -> DELETE;
             default -> UPDATE;
         };
@@ -82,7 +89,7 @@ public class AccessService {
     /** The old READ/MODIFY/BOTH/NONE view of a key set, kept in /auth/verify for consumers that already read it: any write permission counts as modify. */
     public static Permission legacyPermission(Set<String> keys) {
         boolean read = keys.contains(READ);
-        boolean modify = keys.contains(CREATE) || keys.contains(UPDATE) || keys.contains(DELETE);
+        boolean modify = keys.contains(UPDATE) || keys.contains(DELETE);
         return read && modify ? Permission.BOTH : read ? Permission.READ : modify ? Permission.MODIFY : Permission.NONE;
     }
 }

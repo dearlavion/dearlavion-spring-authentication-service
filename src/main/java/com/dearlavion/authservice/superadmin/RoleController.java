@@ -165,18 +165,17 @@ public class RoleController {
         return total;
     }
 
-    /** The permission keys must exist: default roles may only use default permissions, a project's role those plus the project's own. */
+    /** Every key must be a permission this scope may use: a default role needs one for every project. */
     private void checkKeys(String scope, List<String> keys) {
         if (keys.isEmpty()) return;
-        Query query = Query.query(Criteria.where("key").in(keys));
+        String project = ScopeResolver.DEFAULTS.equals(scope) ? null : scope;
         Set<String> known = new LinkedHashSet<>();
-        for (String s : ScopeResolver.DEFAULTS.equals(scope) ? List.of(scope) : List.of(ScopeResolver.DEFAULTS, scope)) {
-            scopes.db(s).find(query, PermissionDef.class).forEach(p -> known.add(p.getKey()));
-        }
+        tenants.defaultsDb().find(Query.query(Criteria.where("id").in(keys)), PermissionDef.class).stream()
+                .filter(p -> p.availableTo(project)).forEach(p -> known.add(p.getId()));
         List<String> missing = keys.stream().filter(k -> !known.contains(k)).toList();
         if (!missing.isEmpty()) {
             throw new BadRequestException("Unknown permission: " + String.join(", ", missing)
-                    + (ScopeResolver.DEFAULTS.equals(scope) ? " (a default role can only use default permissions)" : ""));
+                    + (ScopeResolver.DEFAULTS.equals(scope) ? " (a default role can only use permissions for all projects)" : ""));
         }
     }
 
@@ -217,7 +216,7 @@ public class RoleController {
     }
 
     /** The permissions that open a project's admin area. A role linking any of them gives its holders the legacy ADMIN account type, else USER. */
-    private static final Set<String> ADMIN_AREA = Set.of(AccessService.READ, AccessService.CREATE, AccessService.UPDATE, AccessService.DELETE);
+    private static final Set<String> ADMIN_AREA = Set.of(AccessService.READ, AccessService.UPDATE, AccessService.DELETE);
 
     private static Role accountTypeFor(List<String> keys) {
         return keys.stream().anyMatch(ADMIN_AREA::contains) ? Role.ADMIN : Role.USER;
@@ -225,7 +224,7 @@ public class RoleController {
 
     private static List<String> cleanKeys(List<String> keys) {
         if (keys == null) throw new BadRequestException("permissionKeys is required (it can be empty)");
-        return keys.stream().filter(k -> k != null && !k.isBlank()).map(k -> k.trim().toLowerCase()).distinct().toList();
+        return keys.stream().filter(k -> k != null && !k.isBlank()).map(String::trim).distinct().toList();
     }
 
     private static Criteria matching(String q) {

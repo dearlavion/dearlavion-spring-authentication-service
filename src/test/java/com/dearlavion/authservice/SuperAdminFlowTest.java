@@ -1,12 +1,12 @@
 package com.dearlavion.authservice;
 
 import com.dearlavion.authservice.access.AccessMigration;
-import com.dearlavion.authservice.access.PermissionDef;
 import com.dearlavion.authservice.superadmin.PermissionRole;
 import com.dearlavion.authservice.tenant.TenantService;
 import com.dearlavion.authservice.user.model.Role;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -118,8 +118,14 @@ class SuperAdminFlowTest {
         return customer == null ? "/superadmin/defaults/roles" : "/superadmin/projects/" + customer + "/roles";
     }
 
-    private String permissionsPath(String customer) {
-        return customer == null ? "/superadmin/defaults/permissions" : "/superadmin/projects/" + customer + "/permissions";
+    private static final String PERMISSIONS = "/superadmin/permissions";
+
+    private ResponseEntity<Map> createPermission(String root, String name, String... projects) {
+        return call(HttpMethod.POST, PERMISSIONS, null, root, Map.of("name", name, "projects", List.of(projects)));
+    }
+
+    private List<Map> permissions(String root, String query) {
+        return (List<Map>) call(HttpMethod.GET, PERMISSIONS + "?size=100" + query, null, root, null).getBody().get("items");
     }
 
     private String createRole(String root, String customer, String name, String type, List<String> keys) {
@@ -170,21 +176,21 @@ class SuperAdminFlowTest {
         assertThat(approve(root, "acme", admin, "APPROVED", null).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(approve(root, "acme", admin, "APPROVED", "nope").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
 
-        String reader = createRole(root, "acme", unique("Reader"), "ADMIN", List.of("read"));
+        String reader = createRole(root, "acme", unique("Reader"), "ADMIN", List.of("BASIC_READ"));
         ResponseEntity<Map> approved = approve(root, "acme", admin, "APPROVED", reader);
         assertThat(approved.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(approved.getBody()).containsEntry("status", "APPROVED").containsEntry("roleId", reader).containsEntry("activeProfile", "ADMIN");
-        assertThat((List) approved.getBody().get("permissions")).containsExactly("read");
+        assertThat((List) approved.getBody().get("permissions")).containsExactly("BASIC_READ");
 
         String token = token("acme", admin);
         assertThat(readStatus(token)).isEqualTo(HttpStatus.OK);
         assertThat(writeStatus(token)).isEqualTo(HttpStatus.FORBIDDEN);
         ResponseEntity<Map> verify = rest.postForEntity("/auth/verify", Map.of("token", token), Map.class);
         assertThat(verify.getBody()).containsEntry("permission", "READ").containsEntry("activeProfile", "ADMIN").containsEntry("roleId", reader);
-        assertThat((List) verify.getBody().get("permissions")).containsExactly("read");
+        assertThat((List) verify.getBody().get("permissions")).containsExactly("BASIC_READ");
 
         // Editing the role applies to the same token straight away.
-        assertThat(updateRole(root, "acme", reader, Map.of("permissionKeys", List.of("read", "create"))).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(updateRole(root, "acme", reader, Map.of("permissionKeys", List.of("BASIC_READ", "BASIC_UPDATE"))).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(writeStatus(token)).isEqualTo(HttpStatus.OK);
 
         approve(root, "acme", admin, "REJECTED", null);
@@ -193,9 +199,9 @@ class SuperAdminFlowTest {
     }
 
     @Test
-    void aRoleWithOnlyCreateCanCreateButNotReadAndOneWithNothingCanDoNeither() {
+    void aRoleWithOnlyUpdateCanCreateButNotReadAndOneWithNothingCanDoNeither() {
         String root = superadminToken();
-        String writerRole = createRole(root, "acme", unique("Writer"), "ADMIN", List.of("create"));
+        String writerRole = createRole(root, "acme", unique("Writer"), "ADMIN", List.of("BASIC_UPDATE"));
         String emptyRole = createRole(root, "acme", unique("Nobody"), "ADMIN", List.of());
         String writer = unique("max");
         String nobody = unique("nia");
@@ -218,17 +224,17 @@ class SuperAdminFlowTest {
         String updater = unique("upe");
         String deleter = unique("dee");
         String reader = unique("rea");
-        assertThat(createUser(root, "acme", updater, createRole(root, "acme", unique("Updater"), "ADMIN", List.of("update"))).getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(createUser(root, "acme", deleter, createRole(root, "acme", unique("Deleter"), "ADMIN", List.of("delete"))).getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(createUser(root, "acme", reader, createRole(root, "acme", unique("Reader"), "ADMIN", List.of("read"))).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(createUser(root, "acme", updater, createRole(root, "acme", unique("Updater"), "ADMIN", List.of("BASIC_UPDATE"))).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(createUser(root, "acme", deleter, createRole(root, "acme", unique("Deleter"), "ADMIN", List.of("BASIC_DELETE"))).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(createUser(root, "acme", reader, createRole(root, "acme", unique("Reader"), "ADMIN", List.of("BASIC_READ"))).getStatusCode()).isEqualTo(HttpStatus.OK);
         String target = unique("tgt");
         register("acme", target, "USER", false);
 
-        // update: PATCH works, but not read, create or delete.
+        // update: PATCH and POST work, but not read or delete.
         String updaterToken = token("acme", updater);
         assertThat(status(HttpMethod.PATCH, "/admin/users/" + target, null, updaterToken, Map.of("firstname", "X"))).isEqualTo(HttpStatus.OK);
         assertThat(readStatus(updaterToken)).isEqualTo(HttpStatus.FORBIDDEN);
-        assertThat(writeStatus(updaterToken)).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(writeStatus(updaterToken)).isEqualTo(HttpStatus.OK);  // POST needs BASIC_UPDATE too
         assertThat(status(HttpMethod.DELETE, "/admin/users/" + target, null, updaterToken, null)).isEqualTo(HttpStatus.FORBIDDEN);
 
         // read: GET works, but PATCH, POST and DELETE don't.
@@ -247,27 +253,43 @@ class SuperAdminFlowTest {
     @Autowired private TenantService tenants;
 
     @Test
-    void theOldModifyPermissionIsReplacedByCreateUpdateAndDeleteEverywhere() {
+    void oldPermissionsAndRoleLinksAreMigratedToTheSingleCollection() {
         String root = superadminToken();
-        // Data as the previous version left it: a default and a project role linking modify, and modify in the catalog.
-        MongoTemplate defaults = tenants.defaultsDb();
-        defaults.insert(new PermissionDef(null, "modify", "Old", true, "system", Instant.now()));
         String tag = unique("Mig");
-        defaults.insert(new PermissionRole(null, tag + "D", null, Role.ADMIN, new ArrayList<>(List.of("read", "modify")), false, "t", Instant.now()));
-        tenants.rawDb("acme").insert(new PermissionRole(null, tag + "A", null, Role.ADMIN, new ArrayList<>(List.of("modify")), false, "t", Instant.now()));
+        String mine = tag.toLowerCase() + ".mine";
+        String shared = tag.toLowerCase() + ".shared";
+        // Data as the previous version left it: a `permissions` collection per database, and roles linking the old names.
+        MongoTemplate defaults = tenants.defaultsDb();
+        defaults.insert(new Document(Map.of("key", "read", "builtIn", true)), "permissions");
+        defaults.insert(new Document(Map.of("key", shared, "description", "Shared")), "permissions");
+        tenants.rawDb("acme").insert(new Document(Map.of("key", mine)), "permissions");
+        defaults.insert(new PermissionRole(null, tag + "D", null, Role.ADMIN, new ArrayList<>(List.of("read", "modify", shared)), false, "t", Instant.now()));
+        tenants.rawDb("acme").insert(new PermissionRole(null, tag + "A", null, Role.ADMIN, new ArrayList<>(List.of("create", "update", mine)), false, "t", Instant.now()));
 
         migration.migrate();
         migration.migrate(); // idempotent
 
-        ResponseEntity<Map> roles = call(HttpMethod.GET, "/superadmin/roles?customer=acme&q=" + tag, null, root, null);
-        for (Map item : (List<Map>) roles.getBody().get("items")) {
-            List keys = (List) ((Map) item.get("role")).get("permissionKeys");
-            assertThat(keys).doesNotContain("modify").contains("create", "update", "delete");
-        }
-        assertThat(((Number) roles.getBody().get("total")).intValue()).isEqualTo(2);
-        List<String> catalog = ((List<Map>) call(HttpMethod.GET, "/superadmin/permissions?customer=*&size=100", null, root, null).getBody().get("items"))
-                .stream().map(i -> (String) ((Map) i.get("permission")).get("key")).toList();
-        assertThat(catalog).doesNotContain("modify").contains("read", "create", "update", "delete");
+        List<List<String>> linked = ((List<Map>) call(HttpMethod.GET, "/superadmin/roles?customer=acme&q=" + tag, null, root, null).getBody().get("items"))
+                .stream().map(i -> (List<String>) ((Map) i.get("role")).get("permissionKeys")).toList();
+        assertThat(linked).containsExactlyInAnyOrder(
+                List.of("BASIC_READ", "BASIC_UPDATE", "BASIC_DELETE", shared), List.of("BASIC_UPDATE", mine));
+        List<Map> moved = permissions(root, "&q=" + tag.toLowerCase());
+        assertThat(moved).extracting(p -> p.get("id")).containsExactly(mine, shared);
+        assertThat(moved).extracting(p -> p.get("projects")).containsExactly(List.of("acme"), List.of("ALL"));
+        assertThat(permissions(root, "")).extracting(p -> p.get("id")).doesNotContain("read");
+        assertThat(defaults.collectionExists("permissions")).isFalse();
+        assertThat(defaults.collectionExists("permissions_old")).isTrue();
+    }
+
+    @Test
+    void aPermissionDocumentHasOnlyItsOwnFieldsWithTheNameAsId() {
+        String root = superadminToken();
+        String name = unique("DOC_");
+        assertThat(call(HttpMethod.POST, PERMISSIONS, null, root, Map.of("name", name, "description", "d")).getStatusCode()).isEqualTo(HttpStatus.OK);
+        Document stored = tenants.defaultsDb().findById(name, Document.class, "permission");
+        assertThat(stored.keySet()).containsExactlyInAnyOrder("_id", "description", "builtIn", "projects", "createdBy", "createdAt");
+        assertThat(stored.get("builtIn")).isEqualTo(false);
+        assertThat(stored.get("projects")).isEqualTo(List.of());
     }
 
     @Test
@@ -279,7 +301,7 @@ class SuperAdminFlowTest {
         assertThat(writeStatus(token)).isEqualTo(HttpStatus.OK);
         ResponseEntity<Map> verify = rest.postForEntity("/auth/verify", Map.of("token", token), Map.class);
         assertThat(verify.getBody()).containsEntry("permission", "BOTH").containsEntry("activeProfile", "ADMIN");
-        assertThat((List) verify.getBody().get("permissions")).containsExactlyInAnyOrder("create", "delete", "read", "update");
+        assertThat((List) verify.getBody().get("permissions")).containsExactlyInAnyOrder("BASIC_DELETE", "BASIC_READ", "BASIC_UPDATE");
         assertThat(verify.getBody().get("roleId")).isNull();
     }
 
@@ -287,9 +309,8 @@ class SuperAdminFlowTest {
     void aDefaultRoleIsSharedByEveryProjectAndEditsReachAllHolders() {
         String root = superadminToken();
         String tag = unique("Aud");
-        assertThat(call(HttpMethod.POST, permissionsPath(null), null, root, Map.of("key", tag.toLowerCase() + ".view")).getStatusCode())
-                .isEqualTo(HttpStatus.OK);
-        String auditor = createRole(root, null, tag, "ADMIN", List.of("read", tag.toLowerCase() + ".view"));
+        assertThat(createPermission(root, tag.toLowerCase() + ".view", "ALL").getStatusCode()).isEqualTo(HttpStatus.OK);
+        String auditor = createRole(root, null, tag, "ADMIN", List.of("BASIC_READ", tag.toLowerCase() + ".view"));
 
         // Both projects can use it without defining anything.
         String inAcme = unique("ann");
@@ -312,11 +333,11 @@ class SuperAdminFlowTest {
         assertThat(call(HttpMethod.POST, rolesPath("acme"), null, root, Map.of("name", tag.toLowerCase(), "permissionKeys", List.of())).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
         String own = unique("own") + ".do";
-        assertThat(call(HttpMethod.POST, permissionsPath("acme"), null, root, Map.of("key", own)).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(createPermission(root, own, "acme").getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(call(HttpMethod.POST, rolesPath(null), null, root, Map.of("name", unique("Bad"), "permissionKeys", List.of(own))).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
         // A project's own role can link both a default permission and its own.
-        assertThat(call(HttpMethod.POST, rolesPath("acme"), null, root, Map.of("name", unique("Mix"), "permissionKeys", List.of("read", own))).getStatusCode())
+        assertThat(call(HttpMethod.POST, rolesPath("acme"), null, root, Map.of("name", unique("Mix"), "permissionKeys", List.of("BASIC_READ", own))).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
 
         // Editing the default role reaches every holder in every project at once.
@@ -326,9 +347,7 @@ class SuperAdminFlowTest {
 
         // Held roles can't be deleted; a default permission can't be deleted while a role links it.
         assertThat(status(HttpMethod.DELETE, rolesPath(null) + "/" + auditor, null, root, null)).isEqualTo(HttpStatus.CONFLICT);
-        ResponseEntity<Map> perms = call(HttpMethod.GET, "/superadmin/permissions?customer=*&q=" + tag.toLowerCase(), null, root, null);
-        String permissionId = (String) ((Map) ((Map) ((List) perms.getBody().get("items")).get(0)).get("permission")).get("id");
-        assertThat(status(HttpMethod.DELETE, permissionsPath(null) + "/" + permissionId, null, root, null)).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(status(HttpMethod.DELETE, PERMISSIONS + "/" + tag.toLowerCase() + ".view", null, root, null)).isEqualTo(HttpStatus.CONFLICT);
     }
 
     private String builtInRoleId(String root, String name) {
@@ -345,7 +364,7 @@ class SuperAdminFlowTest {
         Map admin = roles.stream().filter(r -> "Admin".equals(r.get("name"))).findFirst().orElseThrow();
         Map user = roles.stream().filter(r -> "User".equals(r.get("name"))).findFirst().orElseThrow();
         assertThat(admin).containsEntry("builtIn", true).containsEntry("isDefault", true).containsEntry("accountType", "ADMIN");
-        assertThat((List) admin.get("permissionKeys")).containsExactlyInAnyOrder("read", "create", "update", "delete");
+        assertThat((List) admin.get("permissionKeys")).containsExactlyInAnyOrder("BASIC_READ", "BASIC_UPDATE", "BASIC_DELETE");
         assertThat(user).containsEntry("builtIn", true).containsEntry("accountType", "USER");
         assertThat((List) user.get("permissionKeys")).isEmpty();
         String adminId = (String) admin.get("id");
@@ -364,10 +383,10 @@ class SuperAdminFlowTest {
         assertThat(readStatus(token)).isEqualTo(HttpStatus.OK);
         assertThat(writeStatus(token)).isEqualTo(HttpStatus.OK);
         try {
-            assertThat(updateRole(root, null, adminId, Map.of("permissionKeys", List.of("read"))).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(updateRole(root, null, adminId, Map.of("permissionKeys", List.of("BASIC_READ"))).getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(writeStatus(token)).isEqualTo(HttpStatus.FORBIDDEN);
         } finally {
-            updateRole(root, null, adminId, Map.of("permissionKeys", List.of("read", "create", "update", "delete"), "description", "Full access to a project's admin area"));
+            updateRole(root, null, adminId, Map.of("permissionKeys", List.of("BASIC_READ", "BASIC_UPDATE", "BASIC_DELETE"), "description", "Full access to a project's admin area"));
         }
         assertThat(writeStatus(token)).isEqualTo(HttpStatus.OK);
     }
@@ -378,11 +397,11 @@ class SuperAdminFlowTest {
         String tag = unique("Auto");
         // Linking an admin-area permission makes it an admin role; one with only your own permissions is a user role.
         String ownKey = tag.toLowerCase() + ".thing";
-        assertThat(call(HttpMethod.POST, permissionsPath("acme"), null, root, Map.of("key", ownKey)).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(createPermission(root, ownKey, "acme").getStatusCode()).isEqualTo(HttpStatus.OK);
         ResponseEntity<Map> plain = call(HttpMethod.POST, rolesPath("acme"), null, root, Map.of("name", tag + "P", "permissionKeys", List.of(ownKey), "accountType", "ADMIN"));
         assertThat(plain.getBody()).containsEntry("accountType", "USER");  // a sent accountType is ignored
 
-        String roleId = createRole(root, "acme", tag + "R", "ADMIN", List.of("read"));
+        String roleId = createRole(root, "acme", tag + "R", "ADMIN", List.of("BASIC_READ"));
         String member = unique("sam");
         assertThat(createUser(root, "acme", member, roleId).getBody()).containsEntry("activeProfile", "ADMIN");
         String token = token("acme", member);
@@ -394,12 +413,12 @@ class SuperAdminFlowTest {
         assertThat(readStatus(token)).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(rest.postForEntity("/auth/verify", Map.of("token", token), Map.class).getBody()).containsEntry("activeProfile", "USER");
         // And back.
-        assertThat(updateRole(root, "acme", roleId, Map.of("permissionKeys", List.of(ownKey, "read"))).getBody()).containsEntry("accountType", "ADMIN");
+        assertThat(updateRole(root, "acme", roleId, Map.of("permissionKeys", List.of(ownKey, "BASIC_READ"))).getBody()).containsEntry("accountType", "ADMIN");
         assertThat(readStatus(token)).isEqualTo(HttpStatus.OK);
 
         // The built-in User role keeps its type whatever it is given.
         String userRoleId = builtInRoleId(root, "User");
-        assertThat(updateRole(root, null, userRoleId, Map.of("permissionKeys", List.of("read"))).getBody()).containsEntry("accountType", "USER");
+        assertThat(updateRole(root, null, userRoleId, Map.of("permissionKeys", List.of("BASIC_READ"))).getBody()).containsEntry("accountType", "USER");
         updateRole(root, null, userRoleId, Map.of("permissionKeys", List.of()));
 
         // Delete works once nobody holds it.
@@ -411,30 +430,42 @@ class SuperAdminFlowTest {
     }
 
     @Test
-    void thePermissionCatalogHasBuiltInsAndGuardsDuplicatesAndLinkedDeletes() {
+    void builtInPermissionsCantBeChangedOrDeleted() {
         String root = superadminToken();
-        ResponseEntity<Map> builtIns = call(HttpMethod.GET, "/superadmin/permissions?customer=*&size=100", null, root, null);
-        List<String> keys = ((List<Map>) builtIns.getBody().get("items")).stream().map(i -> (String) ((Map) i.get("permission")).get("key")).toList();
-        assertThat(keys).contains("read", "create", "update", "delete").doesNotContain("modify");
-        Map readItem = ((List<Map>) builtIns.getBody().get("items")).stream().filter(i -> "read".equals(((Map) i.get("permission")).get("key"))).findFirst().orElseThrow();
-        assertThat(status(HttpMethod.DELETE, permissionsPath(null) + "/" + ((Map) readItem.get("permission")).get("id"), null, root, null)).isEqualTo(HttpStatus.BAD_REQUEST);
+        for (String name : List.of("BASIC_READ", "BASIC_UPDATE", "BASIC_DELETE")) {
+            Map found = permissions(root, "&q=" + name).get(0);
+            assertThat(found).containsEntry("id", name).containsEntry("builtIn", true).containsEntry("projects", List.of("ALL"));
+            assertThat(status(HttpMethod.PATCH, PERMISSIONS + "/" + name, null, root, Map.of("description", "x"))).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(status(HttpMethod.DELETE, PERMISSIONS + "/" + name, null, root, null)).isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+    }
 
-        String key = unique("pk").toLowerCase() + ".manage";
-        ResponseEntity<Map> created = call(HttpMethod.POST, permissionsPath("acme"), null, root, Map.of("key", key.toUpperCase(), "description", "Manage things"));
+    @Test
+    void thePermissionCatalogGuardsNamesProjectsAndLinkedDeletes() {
+        String root = superadminToken();
+        String name = unique("Pk") + ".Manage";
+        ResponseEntity<Map> created = createPermission(root, name, "acme");
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(created.getBody()).containsEntry("key", key).containsEntry("builtIn", false);
-        assertThat(call(HttpMethod.POST, permissionsPath("acme"), null, root, Map.of("key", key)).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        // The defaults can't take a key a project already defined, nor a project one the defaults have.
-        assertThat(call(HttpMethod.POST, permissionsPath(null), null, root, Map.of("key", key)).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(call(HttpMethod.POST, permissionsPath("other"), null, root, Map.of("key", "read")).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(call(HttpMethod.POST, permissionsPath("acme"), null, root, Map.of("key", "Not A Key!")).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(created.getBody()).containsEntry("id", name).containsEntry("builtIn", false).containsEntry("projects", List.of("acme"));
+        // Unique ignoring case; old built-in names, malformed names and unknown projects are refused.
+        assertThat(createPermission(root, name.toUpperCase()).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(createPermission(root, "basic_read").getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(createPermission(root, "Read").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(createPermission(root, "Not A Name!").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(createPermission(root, unique("p"), "security").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        // Only the listed project may link it.
+        assertThat(call(HttpMethod.POST, rolesPath("other"), null, root, Map.of("name", unique("No"), "permissionKeys", List.of(name))).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(permissions(root, "&customer=other")).extracting(p -> p.get("id")).contains("BASIC_READ").doesNotContain(name);
 
-        String roleId = createRole(root, "acme", unique("Linker"), "ADMIN", List.of(key));
-        String permissionId = (String) created.getBody().get("id");
-        assertThat(((Number) created.getBody().get("roleCount")).intValue()).isEqualTo(0);
-        assertThat(status(HttpMethod.DELETE, permissionsPath("acme") + "/" + permissionId, null, root, null)).isEqualTo(HttpStatus.CONFLICT);
+        String roleId = createRole(root, "acme", unique("Linker"), "USER", List.of(name));
+        String path = PERMISSIONS + "/" + name;
+        assertThat(status(HttpMethod.DELETE, path, null, root, null)).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(status(HttpMethod.PATCH, path, null, root, Map.of("projects", List.of("other")))).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(call(HttpMethod.PATCH, path, null, root, Map.of("projects", List.of("other", "acme"))).getBody())
+                .containsEntry("projects", List.of("acme", "other"));
         assertThat(updateRole(root, "acme", roleId, Map.of("permissionKeys", List.of())).getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(status(HttpMethod.DELETE, permissionsPath("acme") + "/" + permissionId, null, root, null)).isEqualTo(HttpStatus.OK);
+        assertThat(status(HttpMethod.DELETE, path, null, root, null)).isEqualTo(HttpStatus.OK);
         // A role can't link a permission nobody defined.
         assertThat(call(HttpMethod.POST, rolesPath("acme"), null, root, Map.of("name", unique("Ghost"), "permissionKeys", List.of("ghost.key"))).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
@@ -443,42 +474,30 @@ class SuperAdminFlowTest {
     @Test
     void aPermissionCanBeRenamedAndRolesThatLinkItFollow() {
         String root = superadminToken();
-        String tag = unique("rn").toLowerCase();
-        String oldKey = tag + ".view";
-        String newKey = tag + ".see";
-        ResponseEntity<Map> created = call(HttpMethod.POST, permissionsPath(null), null, root, Map.of("key", oldKey, "description", "Old"));
-        String id = (String) created.getBody().get("id");
-        String roleId = createRole(root, null, tag + "Role", "ADMIN", List.of("read", oldKey));
-        String projectRole = createRole(root, "acme", tag + "Mine", "USER", List.of(oldKey));
+        String tag = unique("rn");
+        String oldName = tag + ".view";
+        String newName = tag + ".SEE";
+        assertThat(createPermission(root, oldName, "ALL").getStatusCode()).isEqualTo(HttpStatus.OK);
+        String roleId = createRole(root, null, tag + "Role", "ADMIN", List.of("BASIC_READ", oldName));
+        createRole(root, "acme", tag + "Mine", "USER", List.of(oldName));
 
-        // Description only.
-        ResponseEntity<Map> described = call(HttpMethod.PATCH, permissionsPath(null) + "/" + id, null, root, Map.of("description", "Now described"));
-        assertThat(described.getBody()).containsEntry("description", "Now described").containsEntry("key", oldKey);
-
-        // Rename: the roles that link it, in every project, follow.
-        ResponseEntity<Map> renamed = call(HttpMethod.PATCH, permissionsPath(null) + "/" + id, null, root, Map.of("key", newKey.toUpperCase()));
+        ResponseEntity<Map> renamed = call(HttpMethod.PATCH, PERMISSIONS + "/" + oldName, null, root, Map.of("name", newName, "description", "New"));
         assertThat(renamed.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(renamed.getBody()).containsEntry("key", newKey).containsEntry("description", "Now described");
-        assertThat(((Number) renamed.getBody().get("roleCount")).intValue()).isEqualTo(2);
-        ResponseEntity<Map> roles = call(HttpMethod.GET, "/superadmin/roles?customer=acme&q=" + tag, null, root, null);
-        for (Map item : (List<Map>) roles.getBody().get("items")) {
-            List keys = (List) ((Map) item.get("role")).get("permissionKeys");
-            assertThat(keys).contains(newKey).doesNotContain(oldKey);
+        assertThat(renamed.getBody()).containsEntry("id", newName).containsEntry("description", "New").containsEntry("projects", List.of("ALL"));
+        assertThat(permissions(root, "&q=" + tag)).extracting(p -> p.get("id")).containsExactly(newName);
+        for (Map item : (List<Map>) call(HttpMethod.GET, "/superadmin/roles?customer=acme&q=" + tag, null, root, null).getBody().get("items")) {
+            assertThat((List) ((Map) item.get("role")).get("permissionKeys")).contains(newName).doesNotContain(oldName);
         }
 
-        // A holder's access follows the renamed permission too.
+        // A holder's access follows.
         String holder = unique("rho");
         assertThat(createUser(root, "acme", holder, roleId).getStatusCode()).isEqualTo(HttpStatus.OK);
         ResponseEntity<Map> verify = rest.postForEntity("/auth/verify", Map.of("token", token("acme", holder)), Map.class);
-        assertThat((List) verify.getBody().get("permissions")).containsExactlyInAnyOrder("read", newKey);
+        assertThat((List) verify.getBody().get("permissions")).containsExactlyInAnyOrder("BASIC_READ", newName);
 
-        // Guards: taken names, bad names, built-ins, unknown ids, and non-superadmins.
-        assertThat(status(HttpMethod.PATCH, permissionsPath(null) + "/" + id, null, root, Map.of("key", "read"))).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(status(HttpMethod.PATCH, permissionsPath(null) + "/" + id, null, root, Map.of("key", "Not A Name!"))).isEqualTo(HttpStatus.BAD_REQUEST);
-        String readId = (String) ((Map) ((Map) ((List) call(HttpMethod.GET, "/superadmin/permissions?customer=*&q=read", null, root, null).getBody().get("items")).get(0)).get("permission")).get("id");
-        assertThat(status(HttpMethod.PATCH, permissionsPath(null) + "/" + readId, null, root, Map.of("key", tag + ".readish"))).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(status(HttpMethod.PATCH, permissionsPath(null) + "/missing", null, root, Map.of("description", "x"))).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(status(HttpMethod.PATCH, permissionsPath(null) + "/" + id, null, token("acme", registerAdmin()), Map.of("description", "x"))).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(status(HttpMethod.PATCH, PERMISSIONS + "/" + newName, null, root, Map.of("name", "BASIC_READ"))).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(status(HttpMethod.PATCH, PERMISSIONS + "/missing", null, root, Map.of("description", "x"))).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(status(HttpMethod.PATCH, PERMISSIONS + "/" + newName, null, token("acme", registerAdmin()), Map.of("description", "x"))).isEqualTo(HttpStatus.FORBIDDEN);
     }
 
     private String registerAdmin() {
@@ -490,7 +509,7 @@ class SuperAdminFlowTest {
     @Test
     void superadminCreatesUsersWithARole() {
         String root = superadminToken();
-        String adminRole = createRole(root, "acme", unique("Boss"), "ADMIN", List.of("read"));
+        String adminRole = createRole(root, "acme", unique("Boss"), "ADMIN", List.of("BASIC_READ"));
         String userRole = createRole(root, "acme", unique("Plain"), "USER", List.of());
         String adminName = unique("cora");
         ResponseEntity<Map> admin = call(HttpMethod.POST, "/superadmin/projects/acme/users", null, root,

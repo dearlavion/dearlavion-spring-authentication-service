@@ -1,5 +1,6 @@
 package com.dearlavion.authservice.tenant;
 
+import com.dearlavion.authservice.access.AccessService;
 import com.dearlavion.authservice.access.PermissionDef;
 import com.dearlavion.authservice.common.exception.BadRequestException;
 import com.dearlavion.authservice.common.exception.ForbiddenException;
@@ -9,6 +10,14 @@ import com.dearlavion.authservice.user.model.Role;
 import com.dearlavion.authservice.superadmin.SuperAdminAuthFilter;
 import com.dearlavion.authservice.user.model.User;
 import com.mongodb.client.MongoClient;
+import org.bson.conversions.Bson;
+import org.springframework.data.mongodb.core.SimpleMongoClientDatabaseFactory;
+import org.springframework.data.mongodb.core.convert.DefaultDbRefResolver;
+import org.springframework.data.mongodb.core.convert.DefaultMongoTypeMapper;
+import org.springframework.data.mongodb.core.convert.MappingMongoConverter;
+import org.springframework.data.mongodb.core.convert.MongoCustomConversions;
+import org.springframework.data.mongodb.core.mapping.MongoMappingContext;
+import org.springframework.data.util.TypeInformation;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -51,17 +60,16 @@ public class TenantService {
     /** The scope name for roles and permissions that apply to every project (they live in the security tenant's database). */
     public static final String DEFAULTS = "*";
 
-    /** Built in to every deployment: they gate /admin/** by request type (GET read, POST create, PUT/PATCH update, DELETE delete). {key, description}. */
+    /** Built in to every deployment: they gate /admin/** by request type (GET read, POST/PUT/PATCH update, DELETE delete). {name, description}. */
     private static final String[][] BUILT_IN_PERMISSIONS = {
-            {"read", "View entries (GET)"},
-            {"create", "Add new entries (POST)"},
-            {"update", "Change existing entries (PUT/PATCH)"},
-            {"delete", "Remove entries (DELETE)"},
+            {AccessService.READ, "Read access"},
+            {AccessService.UPDATE, "Create and change access"},
+            {AccessService.DELETE, "Delete access"},
     };
 
     /** Default roles every project can assign. {name, description, accountType, permission keys}. Admin and User are built in. */
     private static final Object[][] BUILT_IN_ROLES = {
-            {"Admin", "Full access to a project's admin area", Role.ADMIN, List.of("read", "create", "update", "delete")},
+            {"Admin", "Full access to a project's admin area", Role.ADMIN, List.of(AccessService.READ, AccessService.UPDATE, AccessService.DELETE)},
             {"User", "A regular account with no admin access", Role.USER, List.<String>of()},
     };
 
@@ -122,11 +130,10 @@ public class TenantService {
     /** Builds the unique username/email indexes the first time a customer is touched (cached, so at most once per customer). */
     private MongoTemplate template(String customer) {
         return templates.computeIfAbsent(customer, c -> {
-            MongoTemplate template = new MongoTemplate(mongoClient, "authentication-" + c);
+            MongoTemplate template = newTemplate("authentication-" + c);
             template.indexOps(User.class).ensureIndex(new Index().on("username", Sort.Direction.ASC).unique());
             template.indexOps(User.class).ensureIndex(new Index().on("email", Sort.Direction.ASC).unique());
             template.indexOps(PermissionRole.class).ensureIndex(new Index().on("name", Sort.Direction.ASC).unique());
-            template.indexOps(PermissionDef.class).ensureIndex(new Index().on("key", Sort.Direction.ASC).unique());
             if (isSecurityTenant(c)) {
                 seedBuiltInPermissions(template);
                 seedBuiltInRoles(template);
@@ -138,11 +145,31 @@ public class TenantService {
         });
     }
 
+    /** A MongoTemplate with Spring's defaults, except that permission documents get no {@code _class} field. */
+    private MongoTemplate newTemplate(String database) {
+        var factory = new SimpleMongoClientDatabaseFactory(mongoClient, database);
+        var conversions = new MongoCustomConversions(List.of());
+        var context = new MongoMappingContext();
+        context.setSimpleTypeHolder(conversions.getSimpleTypeHolder());
+        context.afterPropertiesSet();
+        var converter = new MappingMongoConverter(new DefaultDbRefResolver(factory), context);
+        converter.setCustomConversions(conversions);
+        converter.setCodecRegistryProvider(factory);
+        converter.setTypeMapper(new DefaultMongoTypeMapper(DefaultMongoTypeMapper.DEFAULT_TYPE_KEY, context) {
+            @Override
+            public void writeType(TypeInformation<?> type, Bson sink) {
+                if (!PermissionDef.class.equals(type.getType())) super.writeType(type, sink);
+            }
+        });
+        converter.afterPropertiesSet();
+        return new MongoTemplate(factory, converter);
+    }
+
     private static void seedBuiltInPermissions(MongoTemplate template) {
         for (String[] p : BUILT_IN_PERMISSIONS) {
-            if (template.exists(Query.query(Criteria.where("key").is(p[0])), PermissionDef.class)) continue;
+            if (template.exists(Query.query(Criteria.where("id").is(p[0])), PermissionDef.class)) continue;
             try {
-                template.insert(new PermissionDef(null, p[0], p[1], true, "system", Instant.now()));
+                template.insert(new PermissionDef(p[0], p[1], true, new java.util.ArrayList<>(List.of(PermissionDef.ALL)), "system", Instant.now()));
             } catch (DuplicateKeyException ignored) {
                 // Another instance seeded it first.
             }
