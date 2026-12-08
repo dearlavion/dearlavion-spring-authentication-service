@@ -165,6 +165,11 @@ public class TenantService {
         return new MongoTemplate(factory, converter);
     }
 
+    /** Adds any missing built-in permission. */
+    public void seedBuiltInPermissions() {
+        seedBuiltInPermissions(defaultsDb());
+    }
+
     private static void seedBuiltInPermissions(MongoTemplate template) {
         for (String[] p : BUILT_IN_PERMISSIONS) {
             if (template.exists(Query.query(Criteria.where("id").is(p[0])), PermissionDef.class)) continue;

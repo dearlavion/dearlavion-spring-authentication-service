@@ -19,7 +19,7 @@ import java.util.List;
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
-@Document(collection = "permission")
+@Document(collection = "permissions")
 public class PermissionDef {
 
     /** In {@code projects}: every project. */

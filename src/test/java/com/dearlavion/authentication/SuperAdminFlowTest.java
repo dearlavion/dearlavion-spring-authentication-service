@@ -258,7 +258,7 @@ class SuperAdminFlowTest {
         String tag = unique("Mig");
         String mine = tag.toLowerCase() + ".mine";
         String shared = tag.toLowerCase() + ".shared";
-        // Data as the previous version left it: a `permissions` collection per database, and roles linking the old names.
+        // Data as the previous version left it: `key` documents in a `permissions` collection per database, and roles linking the old names.
         MongoTemplate defaults = tenants.defaultsDb();
         defaults.insert(new Document(Map.of("key", "read", "builtIn", true)), "permissions");
         defaults.insert(new Document(Map.of("key", shared, "description", "Shared")), "permissions");
@@ -277,8 +277,8 @@ class SuperAdminFlowTest {
         assertThat(moved).extracting(p -> p.get("id")).containsExactly(mine, shared);
         assertThat(moved).extracting(p -> p.get("projects")).containsExactly(List.of("acme"), List.of("ALL"));
         assertThat(permissions(root, "")).extracting(p -> p.get("id")).doesNotContain("read");
-        assertThat(defaults.collectionExists("permissions")).isFalse();
-        assertThat(defaults.collectionExists("permissions_old")).isTrue();
+        assertThat(defaults.findAll(Document.class, "permissions")).noneMatch(d -> d.containsKey("key"));
+        assertThat(defaults.findAll(Document.class, "permissions_old")).extracting(d -> d.get("key")).contains("read", shared);
     }
 
     @Test
@@ -286,7 +286,7 @@ class SuperAdminFlowTest {
         String root = superadminToken();
         String name = unique("DOC_");
         assertThat(call(HttpMethod.POST, PERMISSIONS, null, root, Map.of("name", name, "description", "d")).getStatusCode()).isEqualTo(HttpStatus.OK);
-        Document stored = tenants.defaultsDb().findById(name, Document.class, "permission");
+        Document stored = tenants.defaultsDb().findById(name, Document.class, "permissions");
         assertThat(stored.keySet()).containsExactlyInAnyOrder("_id", "description", "builtIn", "projects", "createdBy", "createdAt");
         assertThat(stored.get("builtIn")).isEqualTo(false);
         assertThat(stored.get("projects")).isEqualTo(List.of());

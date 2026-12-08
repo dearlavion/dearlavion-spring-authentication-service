@@ -2,7 +2,6 @@ package com.dearlavion.authentication.access;
 
 import com.dearlavion.authentication.superadmin.PermissionRole;
 import com.dearlavion.authentication.tenant.TenantService;
-import com.mongodb.MongoNamespace;
 import lombok.RequiredArgsConstructor;
 import org.bson.Document;
 import org.slf4j.Logger;
@@ -24,17 +23,17 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Moves the old per-database {@code permissions} collections into the single {@code permission} collection, and rewrites the old
- * built-in names that roles link ({@code read}, {@code create}, {@code update}, {@code delete}, {@code modify}) to the
- * {@code BASIC_*} ones. Each old collection is renamed to {@code permissions_old} rather than dropped, which also stops a later
- * start from bringing back something deleted since. A failure is logged and retried on the next start.
+ * Moves permissions in the old format (a {@code key} field, one {@code permissions} collection per database) into the single
+ * {@code permissions} collection of the security tenant's database, and rewrites the old built-in names that roles link
+ * ({@code read}, {@code create}, {@code update}, {@code delete}, {@code modify}) to the {@code BASIC_*} ones. Old documents are
+ * copied to {@code permissions_old} before they are removed. A failure is logged and retried on the next start.
  */
 @Component
 @RequiredArgsConstructor
 public class AccessMigration implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(AccessMigration.class);
-    private static final String OLD_COLLECTION = "permissions";
+    private static final String COLLECTION = "permissions";
     private static final String BACKUP_COLLECTION = "permissions_old";
 
     private final TenantService tenants;
@@ -44,7 +43,7 @@ public class AccessMigration implements ApplicationRunner {
         try {
             migrate();
         } catch (RuntimeException e) {
-            log.warn("Could not migrate permissions to the 'permission' collection; it will be retried on the next start", e);
+            log.warn("Could not migrate permissions to the new format; it will be retried on the next start", e);
         }
     }
 
@@ -59,9 +58,17 @@ public class AccessMigration implements ApplicationRunner {
         }
     }
 
+    /** Old documents are recognised by {@code key}; the current ones share the collection name in the security database. */
     private void move(MongoTemplate from, MongoTemplate defaults, String project) {
-        if (!from.collectionExists(OLD_COLLECTION)) return;
-        for (Document old : from.findAll(Document.class, OLD_COLLECTION)) {
+        Query oldFormat = Query.query(Criteria.where("key").exists(true));
+        if (!from.exists(oldFormat, COLLECTION)) return;
+        List<Document> found = from.find(oldFormat, Document.class, COLLECTION);
+        found.forEach(old -> from.save(old, BACKUP_COLLECTION));
+        // The old unique index on `key` would reject a second document without one.
+        from.indexOps(COLLECTION).getIndexInfo().stream()
+                .filter(index -> index.getName().equals("key_1"))
+                .forEach(index -> from.indexOps(COLLECTION).dropIndex(index.getName()));
+        for (Document old : found) {
             String name = old.getString("key");
             if (name == null || AccessService.RENAMED.containsKey(name)) continue;
             Date created = old.getDate("createdAt");
@@ -74,7 +81,9 @@ public class AccessMigration implements ApplicationRunner {
                         new Update().addToSet("projects", project), PermissionDef.class);
             }
         }
-        from.getCollection(OLD_COLLECTION).renameCollection(new MongoNamespace(from.getDb().getName(), BACKUP_COLLECTION));
+        from.remove(oldFormat, COLLECTION);
+        // The old index may have stopped the built-ins from being seeded.
+        tenants.seedBuiltInPermissions();
     }
 
     private void rewriteRoles(MongoTemplate db) {

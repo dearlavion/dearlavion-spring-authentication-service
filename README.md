@@ -134,7 +134,7 @@ Powers `dearlavion-security-ui`. Superadmins live in a dedicated **security tena
 has an `accountType` that is **derived**, not set: a role linking any of `BASIC_READ`/`BASIC_UPDATE`/`BASIC_DELETE` is `ADMIN` (holders get the legacy `activeProfile` ADMIN and can reach a project's admin area), any other is `USER`. The built-in Admin and User roles keep theirs. A user holds a
 role by id and their access is the role's permissions, live: editing a role changes everyone who has it.
 
-- **Permissions** live in one collection, `permission`, in the security tenant's database:
+- **Permissions** live in one collection, `permissions`, in the security tenant's database:
   `{_id, description, builtIn, projects, createdBy, createdAt}`. `projects` is `["ALL"]`, a list of projects, or empty (no role can link it yet).
 - **Roles: defaults vs project's own.** Roles created with no customer are **defaults** (stored in the security tenant's database) and
   every project inherits them. A default role can only link permissions open to `ALL`; a project's role also those listing that project.
@@ -144,7 +144,7 @@ role by id and their access is the role's permissions, live: editing a role chan
   be edited.
 - **Built in.** `BASIC_READ`, `BASIC_UPDATE` and `BASIC_DELETE` (projects `ALL`) gate `/admin/**` on this service by request type
   (GET/HEAD read, POST/PUT/PATCH update, DELETE delete) and can't be changed or deleted.
-- **Migration.** At startup the old `permissions` collections are copied into `permission` and renamed to `permissions_old`, and
+- **Migration.** At startup old-format permissions (with a `key` field) are moved into that collection, keeping a copy in `permissions_old`, and
   roles linking `read`/`create`/`update`/`delete`/`modify` are rewritten to the `BASIC_*` names. Back up the database before the first start.
 - **No role = legacy.** Accounts that predate roles keep their old access: ADMIN/STAFF get `BASIC_READ` and/or `BASIC_UPDATE` +
   `BASIC_DELETE` from their stored READ/MODIFY/BOTH/NONE (none stored = both), a plain USER gets nothing.
