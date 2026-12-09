@@ -1,6 +1,5 @@
 package com.dearlavion.authentication.superadmin;
 
-import com.dearlavion.authentication.access.AccessService;
 import com.dearlavion.authentication.access.PermissionDef;
 import com.dearlavion.authentication.common.exception.BadRequestException;
 import com.dearlavion.authentication.common.exception.ConflictException;
@@ -18,195 +17,149 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.regex.Pattern;
 
-/**
- * Roles for the security dashboard: "Admin", "Simple User", "Guest"... each linking permission keys. A role is either a
- * <em>default</em> (no customer in the path: every project can assign it, so nobody sets it up twice) or one project's own.
- * Users hold a role live, so editing one applies to everybody who has it. Behind {@link SuperAdminAuthFilter}.
- */
+/** The roles: one collection, each saying which customers can assign it. Built-ins can't be changed. Behind {@link SuperAdminAuthFilter}. */
 @RestController
-@RequestMapping("/superadmin")
+@RequestMapping("/superadmin/roles")
 @RequiredArgsConstructor
 public class RoleController {
 
     private static final int MAX_PAGE_SIZE = 100;
+    private static final Pattern NAME = Pattern.compile("^[A-Za-z][A-Za-z0-9]*([._-][A-Za-z0-9]+)*$");
 
-    /**
-     * For a PATCH every field is optional; for a create, name and permissionKeys (may be empty) are needed. There is no account type to
-     * send: it follows from the permissions (see {@link #accountTypeFor}), except on the built-in Admin and User roles, which keep theirs.
-     */
-    public record RoleRequest(String name, String description, List<String> permissionKeys) {}
-    public record RoleView(String id, String name, String description, Role accountType, List<String> permissionKeys, boolean isDefault,
-                           boolean builtIn, long userCount, String createdBy, Instant createdAt) {}
-    /** {@code customer} is null for a default role. */
-    public record ScopedRole(String customer, RoleView role) {}
-    public record ScopedRolePage(List<ScopedRole> items, long total, int page, int size) {}
+    /** {@code name} is saved as the id. For a PATCH every field is optional. */
+    public record RoleRequest(String name, String description, List<String> customers, List<String> permissions) {}
+    public record RolePage(List<PermissionRole> items, long total, int page, int size) {}
 
-    private final ScopeResolver scopes;
     private final TenantService tenants;
     private final UserService userService;
     private final AuditLog audit;
 
-    @PostMapping({"/projects/{customer}/roles", "/defaults/roles"})
-    public RoleView create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
-                           @PathVariable(required = false) String customer, @RequestBody RoleRequest body) {
-        String scope = scopes.scope(customer);
-        if (body == null) throw new BadRequestException("Nothing to create");
-        String name = cleanName(body.name());
-        String description = cleanDescription(body.description());
-        List<String> keys = cleanKeys(body.permissionKeys());
-        Role type = accountTypeFor(keys);
-        checkKeys(scope, keys);
-        if (nameTaken(scope, name, null)) throw new ConflictException(nameClash(scope, name));
-        try {
-            PermissionRole saved = scopes.db(scope).insert(new PermissionRole(null, name, description, type, keys, false, actor.username(), Instant.now()));
-            audit.record(actor.username(), "ROLE_CREATE", scopes.label(scope), name, null, summary(saved));
-            return view(scope, saved);
-        } catch (DuplicateKeyException e) {
-            throw new ConflictException(nameClash(scope, name));
-        }
-    }
-
-    /** Roles across scopes, ordered by scope (defaults first) then name. {@code customer=*} is only the defaults; a project shows the defaults plus its own. */
-    @GetMapping("/roles")
-    public ScopedRolePage list(@RequestParam(required = false) String customer,
-                               @RequestParam(required = false) String q,
-                               @RequestParam(defaultValue = "0") int page,
-                               @RequestParam(defaultValue = "20") int size) {
-        List<String> scopeNames = scopes.listScopes(customer);
+    /** {@code customer}: only those it can assign (its own and the ALL ones). {@code only}: only those that name it. */
+    @GetMapping
+    public RolePage list(@RequestParam(required = false) String customer,
+                         @RequestParam(required = false) String only,
+                         @RequestParam(required = false) String q,
+                         @RequestParam(defaultValue = "0") int page,
+                         @RequestParam(defaultValue = "20") int size) {
         int pageSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
         int pageIndex = Math.max(0, page);
-        Criteria match = matching(q);
-
-        long total = 0;
-        long[] counts = new long[scopeNames.size()];
-        for (int i = 0; i < counts.length; i++) {
-            counts[i] = scopes.db(scopeNames.get(i)).count(Query.query(match), PermissionRole.class);
-            total += counts[i];
+        List<Criteria> all = new ArrayList<>();
+        if (customer != null && !customer.isBlank()) {
+            all.add(Criteria.where("customers").in(PermissionDef.ALL, tenants.assertCustomer(customer)));
         }
-        List<ScopedRole> items = new ArrayList<>();
-        for (ProjectPaging.Segment s : ProjectPaging.plan(scopeNames, counts, pageIndex, pageSize)) {
-            Query query = Query.query(match).with(Sort.by("name")).skip(s.skip()).limit(s.take());
-            scopes.db(s.project()).find(query, PermissionRole.class)
-                    .forEach(r -> items.add(new ScopedRole(scopes.customerOf(s.project()), view(s.project(), r))));
+        if (only != null && !only.isBlank()) {
+            all.add(Criteria.where("customers").is(tenants.assertCustomer(only)));
         }
-        return new ScopedRolePage(items, total, pageIndex, pageSize);
+        if (q != null && !q.isBlank()) {
+            String pattern = ".*" + Pattern.quote(q.trim()) + ".*";
+            all.add(new Criteria().orOperator(Criteria.where("id").regex(pattern, "i"), Criteria.where("description").regex(pattern, "i")));
+        }
+        Criteria match = all.isEmpty() ? new Criteria() : new Criteria().andOperator(all);
+        MongoTemplate db = tenants.defaultsDb();
+        Query query = Query.query(match).with(Sort.by("id")).skip((long) pageIndex * pageSize).limit(pageSize);
+        return new RolePage(db.find(query, PermissionRole.class), db.count(Query.query(match), PermissionRole.class), pageIndex, pageSize);
     }
 
-    @PatchMapping({"/projects/{customer}/roles/{id}", "/defaults/roles/{id}"})
-    public RoleView update(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
-                           @PathVariable(required = false) String customer, @PathVariable String id, @RequestBody RoleRequest body) {
-        String scope = scopes.scope(customer);
-        MongoTemplate db = scopes.db(scope);
-        PermissionRole role = db.findById(id, PermissionRole.class);
-        if (role == null) throw new NotFoundException("Role not found");
+    @PostMapping
+    public PermissionRole create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+                                 @RequestBody RoleRequest body) {
+        if (body == null) throw new BadRequestException("Nothing to create");
+        String name = cleanName(body.name());
+        checkNameFree(name, null);
+        List<String> customers = cleanCustomers(body.customers(), List.of());
+        PermissionRole role = new PermissionRole(name, cleanDescription(body.description()), false, customers,
+                cleanPermissions(body.permissions(), customers), actor.username(), Instant.now());
+        insert(role);
+        audit.record(actor.username(), "ROLE_CREATE", PermissionDef.ALL, name, null, summary(role));
+        return role;
+    }
+
+    @PatchMapping("/{id}")
+    public PermissionRole update(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+                                 @PathVariable String id, @RequestBody RoleRequest body) {
+        PermissionRole role = editable(id);
         if (body == null) throw new BadRequestException("Nothing to update");
         String before = summary(role);
-        Role previousType = role.getAccountType();
-
-        // Admin and User keep their identity; what they grant, and their description, are the superadmin's to set.
-        if (role.isBuiltIn() && body.name() != null && !body.name().trim().equalsIgnoreCase(role.getName())) {
-            throw new BadRequestException("A built-in role can't be renamed");
-        }
-        if (body.name() != null && !role.isBuiltIn()) {
-            String name = cleanName(body.name());
-            if (nameTaken(scope, name, id)) throw new ConflictException(nameClash(scope, name));
-            role.setName(name);
-        }
+        Role previousType = role.accountType();
+        String name = body.name() == null || body.name().trim().equals(id) ? id : cleanName(body.name());
         if (body.description() != null) role.setDescription(cleanDescription(body.description()));
-        if (body.permissionKeys() != null) {
-            List<String> keys = cleanKeys(body.permissionKeys());
-            checkKeys(scope, keys);
-            role.setPermissionKeys(keys);
-            // A role's account type follows what it grants, so editing the permissions can move its holders between admin and user.
-            if (!role.isBuiltIn()) role.setAccountType(accountTypeFor(keys));
-        }
-        try {
-            db.save(role);
-        } catch (DuplicateKeyException e) {
-            throw new ConflictException(nameClash(scope, role.getName()));
-        }
-        if (role.getAccountType() != previousType) {
-            // Holders follow the role's account type, wherever they are: every project for a default role.
-            for (String holderScope : ScopeResolver.DEFAULTS.equals(scope) ? tenants.projects() : List.of(scope)) {
-                userService.syncAccountType(holderScope, id, role.getAccountType());
+        if (body.customers() != null) {
+            List<String> customers = cleanCustomers(body.customers(), role.getCustomers());
+            // Nobody may be left holding a role their customer can no longer assign.
+            for (String customer : tenants.projects()) {
+                boolean kept = customers.contains(PermissionDef.ALL) || customers.contains(customer);
+                if (!kept && userService.countWithRole(customer, id) > 0) {
+                    throw new ConflictException("Users in " + customer + " hold this role; give them another role first");
+                }
             }
+            role.setCustomers(customers);
         }
-        audit.record(actor.username(), "ROLE_UPDATE", scopes.label(scope), role.getName(), before, summary(role));
-        return view(scope, role);
+        // Checked again even if only the customers changed, since that can rule a permission out.
+        role.setPermissions(cleanPermissions(body.permissions() != null ? body.permissions() : role.getPermissions(), role.getCustomers()));
+        MongoTemplate db = tenants.defaultsDb();
+        if (name.equals(id)) {
+            db.save(role);
+        } else {
+            // An id can't change in Mongo: add the new one, move its holders, then remove the old one.
+            checkNameFree(name, id);
+            role.setId(name);
+            insert(role);
+            tenants.projects().forEach(customer -> userService.renameRole(customer, id, name));
+            db.remove(Query.query(Criteria.where("id").is(id)), PermissionRole.class);
+        }
+        if (role.accountType() != previousType) {
+            Role type = role.accountType();
+            tenants.projects().forEach(customer -> userService.syncAccountType(customer, role.getId(), type));
+        }
+        audit.record(actor.username(), "ROLE_UPDATE", PermissionDef.ALL, name, before, summary(role));
+        return role;
     }
 
-    @DeleteMapping({"/projects/{customer}/roles/{id}", "/defaults/roles/{id}"})
+    @DeleteMapping("/{id}")
     public Map<String, String> delete(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
-                                      @PathVariable(required = false) String customer, @PathVariable String id) {
-        String scope = scopes.scope(customer);
-        MongoTemplate db = scopes.db(scope);
-        PermissionRole role = db.findById(id, PermissionRole.class);
-        if (role == null) throw new NotFoundException("Role not found");
-        if (role.isBuiltIn()) throw new BadRequestException("Built-in roles can't be deleted");
-        long holders = holders(scope, id);
+                                      @PathVariable String id) {
+        PermissionRole role = editable(id);
+        long holders = tenants.projects().stream().mapToLong(customer -> userService.countWithRole(customer, id)).sum();
         if (holders > 0) throw new ConflictException(holders + (holders == 1 ? " user holds" : " users hold") + " this role; give them another role first");
-        db.remove(role);
-        audit.record(actor.username(), "ROLE_DELETE", scopes.label(scope), role.getName(), summary(role), null);
+        tenants.defaultsDb().remove(Query.query(Criteria.where("id").is(id)), PermissionRole.class);
+        audit.record(actor.username(), "ROLE_DELETE", PermissionDef.ALL, id, summary(role), null);
         return Map.of("message", "Role deleted");
     }
 
-    /** Users holding the role: across every project for a default role, in the one project for a project's own. */
-    private long holders(String scope, String roleId) {
-        long total = 0;
-        for (String project : ScopeResolver.DEFAULTS.equals(scope) ? tenants.projects() : List.of(scope)) {
-            total += userService.countWithRole(project, roleId);
-        }
-        return total;
+    private PermissionRole editable(String id) {
+        PermissionRole role = tenants.defaultsDb().findById(id, PermissionRole.class);
+        if (role == null) throw new NotFoundException("Role not found");
+        if (role.isBuiltIn()) throw new BadRequestException("Built-in roles can't be changed or deleted");
+        return role;
     }
 
-    /** Every key must be a permission this scope may use: a default role needs one for every project. */
-    private void checkKeys(String scope, List<String> keys) {
-        if (keys.isEmpty()) return;
-        String project = ScopeResolver.DEFAULTS.equals(scope) ? null : scope;
-        Set<String> known = new LinkedHashSet<>();
-        tenants.defaultsDb().find(Query.query(Criteria.where("id").in(keys)), PermissionDef.class).stream()
-                .filter(p -> p.availableTo(project)).forEach(p -> known.add(p.getId()));
-        List<String> missing = keys.stream().filter(k -> !known.contains(k)).toList();
-        if (!missing.isEmpty()) {
-            throw new BadRequestException("Unknown permission: " + String.join(", ", missing)
-                    + (ScopeResolver.DEFAULTS.equals(scope) ? " (a default role can only use permissions for all projects)" : ""));
+    private void insert(PermissionRole role) {
+        try {
+            tenants.defaultsDb().insert(role);
+        } catch (DuplicateKeyException e) {
+            throw new ConflictException("A role named \"" + role.getId() + "\" already exists");
         }
     }
 
-    /** Role names are unique across the scopes they can meet in: a default name can't be reused by any project, and vice versa. */
-    private boolean nameTaken(String scope, String name, String excludeId) {
-        Query query = Query.query(Criteria.where("name").regex("^" + Pattern.quote(name) + "$", "i"));
-        for (String peer : scopes.peers(scope)) {
-            PermissionRole found = scopes.db(peer).findOne(query, PermissionRole.class);
-            if (found != null && !found.getId().equals(excludeId)) return true;
+    /** Names are unique ignoring case. */
+    private void checkNameFree(String name, String excludeId) {
+        Query query = Query.query(Criteria.where("id").regex("^" + Pattern.quote(name) + "$", "i"));
+        for (PermissionRole found : tenants.defaultsDb().find(query, PermissionRole.class)) {
+            if (!found.getId().equals(excludeId)) throw new ConflictException("A role named \"" + found.getId() + "\" already exists");
         }
-        return false;
     }
 
-    private String nameClash(String scope, String name) {
-        return "A role named \"" + name + "\" already exists" + (ScopeResolver.DEFAULTS.equals(scope) ? " in a customer or the defaults" : " here or in the defaults");
-    }
-
-    private RoleView view(String scope, PermissionRole r) {
-        return new RoleView(r.getId(), r.getName(), r.getDescription(), r.getAccountType(),
-                r.getPermissionKeys() == null ? List.of() : r.getPermissionKeys(), ScopeResolver.DEFAULTS.equals(scope),
-                r.isBuiltIn(), holders(scope, r.getId()), r.getCreatedBy(), r.getCreatedAt());
-    }
-
-    private static String summary(PermissionRole r) {
-        return r.getAccountType() + " [" + String.join(", ", r.getPermissionKeys() == null ? List.of() : r.getPermissionKeys()) + "]";
-    }
-
-    private static String cleanName(String name) {
-        String trimmed = name == null ? "" : name.trim();
-        if (trimmed.length() < 2 || trimmed.length() > 60) throw new BadRequestException("Name must be 2-60 characters");
-        return trimmed;
+    private static String cleanName(String raw) {
+        String name = raw == null ? "" : raw.trim();
+        if (name.length() < 2 || name.length() > 60 || !NAME.matcher(name).matches()) {
+            throw new BadRequestException("Name must be 2-60 letters, numbers, dots, dashes or underscores, like STORE_MANAGER");
+        }
+        if (name.equalsIgnoreCase(PermissionDef.ALL)) throw new BadRequestException("\"" + name + "\" is a reserved name");
+        return name;
     }
 
     private static String cleanDescription(String description) {
@@ -215,21 +168,29 @@ public class RoleController {
         return description.trim();
     }
 
-    /** The permissions that open a project's admin area. A role linking any of them gives its holders the legacy ADMIN account type, else USER. */
-    private static final Set<String> ADMIN_AREA = Set.of(AccessService.READ, AccessService.UPDATE, AccessService.DELETE);
-
-    private static Role accountTypeFor(List<String> keys) {
-        return keys.stream().anyMatch(ADMIN_AREA::contains) ? Role.ADMIN : Role.USER;
+    /** {@code ["ALL"]}, a list of customers, or empty (nobody can assign it yet). */
+    private List<String> cleanCustomers(List<String> wanted, List<String> current) {
+        if (wanted == null) return new ArrayList<>();
+        List<String> clean = wanted.stream().filter(c -> c != null && !c.isBlank()).map(String::trim).distinct().sorted().toList();
+        if (clean.contains(PermissionDef.ALL)) return new ArrayList<>(List.of(PermissionDef.ALL));
+        List<String> unknown = clean.stream().filter(c -> !tenants.projects().contains(c) && (current == null || !current.contains(c))).toList();
+        if (!unknown.isEmpty()) throw new BadRequestException("Unknown customer: " + unknown.get(0));
+        return new ArrayList<>(clean);
     }
 
-    private static List<String> cleanKeys(List<String> keys) {
-        if (keys == null) throw new BadRequestException("permissionKeys is required (it can be empty)");
-        return keys.stream().filter(k -> k != null && !k.isBlank()).map(String::trim).distinct().toList();
+    /** Each must exist and be open to every customer of the role. ALL is reserved for the built-in ADMIN. */
+    private List<String> cleanPermissions(List<String> wanted, List<String> customers) {
+        if (wanted == null) return new ArrayList<>();
+        List<String> clean = wanted.stream().filter(p -> p != null && !p.isBlank()).map(String::trim).distinct().toList();
+        if (clean.isEmpty()) return new ArrayList<>();
+        List<String> allowed = tenants.defaultsDb().find(Query.query(Criteria.where("id").in(clean)), PermissionDef.class).stream()
+                .filter(p -> p.allowedFor(customers)).map(PermissionDef::getId).toList();
+        List<String> refused = clean.stream().filter(p -> !allowed.contains(p)).toList();
+        if (!refused.isEmpty()) throw new BadRequestException("Permission not available to this role's customers: " + String.join(", ", refused));
+        return new ArrayList<>(clean);
     }
 
-    private static Criteria matching(String q) {
-        if (q == null || q.isBlank()) return new Criteria();
-        String pattern = ".*" + Pattern.quote(q.trim()) + ".*";
-        return new Criteria().orOperator(Criteria.where("name").regex(pattern, "i"), Criteria.where("description").regex(pattern, "i"));
+    private static String summary(PermissionRole r) {
+        return "customers " + r.getCustomers() + ", permissions " + r.getPermissions();
     }
 }

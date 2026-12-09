@@ -241,10 +241,10 @@ public class AuthController {
         }
         // activeProfile (role) and customer (tenant) are additive — existing consumers ignore
         // them; store-engine uses the role for admin authz and the customer for tenant enforcement.
-        PermissionRole role = access.findRole(claims.customer(), user.getRoleId());
-        Set<String> permissions = access.permissionsOf(user, role);
+        PermissionRole role = access.findRole(user.getRoleId());
+        Set<String> permissions = access.permissionsOf(claims.customer(), user, role);
         return new VerifyResult(true, claims.username(), user.getEmail(), user.getId(), user.getActiveProfile(), claims.customer(),
-                AccessService.legacyPermission(permissions), user.getRoleId(), role == null ? null : role.getName(), List.copyOf(permissions));
+                AccessService.legacyPermission(permissions), user.getRoleId(), role == null ? null : role.getId(), List.copyOf(permissions));
     }
 
     @PostMapping("/verify-google")

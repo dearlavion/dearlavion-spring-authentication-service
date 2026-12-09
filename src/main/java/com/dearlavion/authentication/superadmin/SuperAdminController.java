@@ -190,9 +190,9 @@ public class SuperAdminController {
         if (body.password() == null || body.password().length() < 8) throw new BadRequestException("Password must be at least 8 characters");
         PermissionRole role = roleOrThrow(customer, body.roleId());
 
-        UserVoRequest vo = new UserVoRequest(username, body.firstname(), body.lastname(), email, null, body.password(), null, role.getAccountType(), null);
+        UserVoRequest vo = new UserVoRequest(username, body.firstname(), body.lastname(), email, null, body.password(), null, role.accountType(), null);
         User created = userService.createAsSuperadmin(customer, vo, role);
-        audit.record(actor.username(), "CREATE", customer, username, null, role.getName());
+        audit.record(actor.username(), "CREATE", customer, username, null, role.getId());
         return userService.toView(customer, created);
     }
 
@@ -227,8 +227,8 @@ public class SuperAdminController {
 
     private PermissionRole roleOrThrow(String customer, String roleId) {
         if (roleId == null || roleId.isBlank()) throw new BadRequestException("Choose a role");
-        PermissionRole role = access.findRole(customer, roleId);
-        if (role == null) throw new BadRequestException("That role doesn't exist in " + customer);
+        PermissionRole role = access.findRole(roleId);
+        if (role == null || !role.availableTo(customer)) throw new BadRequestException("That role isn't available to " + customer);
         return role;
     }
 
@@ -261,7 +261,7 @@ public class SuperAdminController {
     }
 
     private String describe(String customer, User u) {
-        PermissionRole role = access.findRole(customer, u.getRoleId());
-        return u.effectiveStatus() + (role != null ? "/" + role.getName() : "");
+        PermissionRole role = access.findRole(u.getRoleId());
+        return u.effectiveStatus() + (role != null ? "/" + role.getId() : "");
     }
 }

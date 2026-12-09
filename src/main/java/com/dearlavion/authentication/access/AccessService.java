@@ -40,32 +40,35 @@ public class AccessService {
 
     private final TenantService tenants;
 
-    /** A role by id: the project's own first, then the defaults every project shares. */
-    public PermissionRole findRole(String customer, String roleId) {
+    /** A role by id, whether or not the customer can still assign it. */
+    public PermissionRole findRole(String roleId) {
         if (roleId == null || roleId.isBlank()) return null;
-        PermissionRole role = tenants.db(customer).findById(roleId, PermissionRole.class);
-        return role != null ? role : tenants.defaultsDb().findById(roleId, PermissionRole.class);
+        return tenants.defaultsDb().findById(roleId, PermissionRole.class);
     }
 
     /** Several roles at once (for list views), keyed by id. */
-    public Map<String, PermissionRole> findRoles(String customer, Collection<String> roleIds) {
+    public Map<String, PermissionRole> findRoles(Collection<String> roleIds) {
         Map<String, PermissionRole> found = new HashMap<>();
         if (roleIds.isEmpty()) return found;
-        Query query = Query.query(Criteria.where("id").in(roleIds));
-        tenants.defaultsDb().find(query, PermissionRole.class).forEach(r -> found.put(r.getId(), r));
-        tenants.db(customer).find(query, PermissionRole.class).forEach(r -> found.put(r.getId(), r));
+        tenants.defaultsDb().find(Query.query(Criteria.where("id").in(roleIds)), PermissionRole.class).forEach(r -> found.put(r.getId(), r));
         return found;
     }
 
     public Set<String> permissionsOf(String customer, User user) {
-        return permissionsOf(user, findRole(customer, user.getRoleId()));
+        return permissionsOf(customer, user, findRole(user.getRoleId()));
     }
 
     /** {@code role} is the user's role if they hold one and it still exists. */
-    public Set<String> permissionsOf(User user, PermissionRole role) {
+    public Set<String> permissionsOf(String customer, User user, PermissionRole role) {
         Set<String> keys = new TreeSet<>();
         if (user.getRoleId() != null && role != null) {
-            if (role.getPermissionKeys() != null) keys.addAll(role.getPermissionKeys());
+            if (role.getPermissions() == null) return keys;
+            if (role.getPermissions().contains(PermissionDef.ALL)) {
+                tenants.defaultsDb().find(Query.query(Criteria.where("customers").in(PermissionDef.ALL, customer)), PermissionDef.class)
+                        .forEach(p -> keys.add(p.getId()));
+            } else {
+                keys.addAll(role.getPermissions());
+            }
             return keys;
         }
         Role profile = user.getActiveProfile();

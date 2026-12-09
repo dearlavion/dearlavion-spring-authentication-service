@@ -138,7 +138,7 @@ public class UserService {
      */
     public User createAsSuperadmin(String customer, UserVoRequest vo, PermissionRole role) {
         MongoTemplate db = tenants.db(customer);
-        User user = mapper.toEntity(vo.withActiveProfile(role.getAccountType()), AuthType.SIMPLE);
+        User user = mapper.toEntity(vo.withActiveProfile(role.accountType()), AuthType.SIMPLE);
         // POST /auth/register never stores names (see UserMapper.toEntity); here the superadmin typed them, so keep them.
         if (vo.firstname() != null && !vo.firstname().isBlank()) user.setFirstname(vo.firstname().trim());
         if (vo.lastname() != null && !vo.lastname().isBlank()) user.setLastname(vo.lastname().trim());
@@ -159,9 +159,9 @@ public class UserService {
 
     private static void applyRole(User user, PermissionRole role) {
         user.setRoleId(role.getId());
-        user.setActiveProfile(role.getAccountType());
+        user.setActiveProfile(role.accountType());
         user.setPermission(null);
-        user.setStatus(role.getAccountType() == Role.ADMIN ? ApprovalStatus.APPROVED : null);
+        user.setStatus(role.accountType() == Role.ADMIN ? ApprovalStatus.APPROVED : null);
     }
 
     /** Rejecting or sending an admin request back to pending: the account keeps no role while it isn't approved. */
@@ -175,6 +175,11 @@ public class UserService {
 
     public long countWithRole(String customer, String roleId) {
         return tenants.db(customer).count(Query.query(Criteria.where("roleId").is(roleId)), User.class);
+    }
+
+    /** A role was renamed: its holders keep it. */
+    public void renameRole(String customer, String from, String to) {
+        tenants.db(customer).updateMulti(Query.query(Criteria.where("roleId").is(from)), new Update().set("roleId", to), User.class);
     }
 
     /** A role's account type changed: everyone holding it follows, so their legacy ADMIN/USER stays in step. */
@@ -230,10 +235,10 @@ public class UserService {
     /** Views with each user's role name and permissions; the roles are read in one go, not per user. */
     public List<UserView> toViews(String customer, List<User> users) {
         List<String> roleIds = users.stream().map(User::getRoleId).filter(java.util.Objects::nonNull).distinct().toList();
-        Map<String, PermissionRole> roles = access.findRoles(customer, roleIds);
+        Map<String, PermissionRole> roles = access.findRoles(roleIds);
         return users.stream().map(u -> {
             PermissionRole role = u.getRoleId() == null ? null : roles.get(u.getRoleId());
-            return mapper.toView(u, role == null ? null : role.getName(), access.permissionsOf(u, role));
+            return mapper.toView(u, role == null ? null : role.getId(), access.permissionsOf(customer, u, role));
         }).toList();
     }
 }

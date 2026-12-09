@@ -7,7 +7,6 @@ import com.dearlavion.authentication.common.exception.ConflictException;
 import com.dearlavion.authentication.common.exception.ForbiddenException;
 import com.dearlavion.authentication.session.RefreshToken;
 import com.dearlavion.authentication.superadmin.PermissionRole;
-import com.dearlavion.authentication.user.model.Role;
 import com.dearlavion.authentication.superadmin.SuperAdminAuthFilter;
 import com.dearlavion.authentication.user.model.User;
 import com.mongodb.client.MongoClient;
@@ -63,9 +62,6 @@ public class TenantService {
     /** A project's on/off flag, remembered briefly so the check doesn't read the security database on every call. */
     private record Flag(boolean enabled, long checkedAtMillis) {}
 
-    /** The scope name for roles and permissions that apply to every project (they live in the security tenant's database). */
-    public static final String DEFAULTS = "*";
-
     /** Built in to every deployment: they gate /admin/** by request type (GET read, POST/PUT/PATCH update, DELETE delete). {name, description}. */
     private static final String[][] BUILT_IN_PERMISSIONS = {
             {AccessService.READ, "Read access"},
@@ -73,10 +69,10 @@ public class TenantService {
             {AccessService.DELETE, "Delete access"},
     };
 
-    /** Default roles every project can assign. {name, description, accountType, permission keys}. Admin and User are built in. */
+    /** The roles every deployment has; they can't be changed or deleted. {name, description, permissions}. Open to ALL customers. */
     private static final Object[][] BUILT_IN_ROLES = {
-            {"Admin", "Full access to a customer's admin area", Role.ADMIN, List.of(AccessService.READ, AccessService.UPDATE, AccessService.DELETE)},
-            {"User", "A regular account with no admin access", Role.USER, List.<String>of()},
+            {PermissionRole.ADMIN, "Admin", List.of(PermissionDef.ALL)},
+            {PermissionRole.USER, "basic user", List.of(AccessService.READ)},
     };
 
     private static final long FLAG_TTL_MILLIS = 5_000;
@@ -234,7 +230,6 @@ public class TenantService {
             MongoTemplate template = newTemplate("authentication-" + c);
             template.indexOps(User.class).ensureIndex(new Index().on("username", Sort.Direction.ASC).unique());
             template.indexOps(User.class).ensureIndex(new Index().on("email", Sort.Direction.ASC).unique());
-            template.indexOps(PermissionRole.class).ensureIndex(new Index().on("name", Sort.Direction.ASC).unique());
             if (isSecurityTenant(c)) {
                 seedBuiltInPermissions(template);
                 seedBuiltInRoles(template);
@@ -246,7 +241,7 @@ public class TenantService {
         });
     }
 
-    /** A MongoTemplate with Spring's defaults, except that permission and customer documents get no {@code _class} field. */
+    /** A MongoTemplate with Spring's defaults, except that permission, role and customer documents get no {@code _class} field. */
     private MongoTemplate newTemplate(String database) {
         var factory = new SimpleMongoClientDatabaseFactory(mongoClient, database);
         var conversions = new MongoCustomConversions(List.of());
@@ -259,7 +254,8 @@ public class TenantService {
         converter.setTypeMapper(new DefaultMongoTypeMapper(DefaultMongoTypeMapper.DEFAULT_TYPE_KEY, context) {
             @Override
             public void writeType(TypeInformation<?> type, Bson sink) {
-                if (!PermissionDef.class.equals(type.getType()) && !Customer.class.equals(type.getType())) super.writeType(type, sink);
+                Class<?> written = type.getType();
+                if (written != PermissionDef.class && written != PermissionRole.class && written != Customer.class) super.writeType(type, sink);
             }
         });
         converter.afterPropertiesSet();
@@ -282,14 +278,19 @@ public class TenantService {
         }
     }
 
+    /** Adds any missing built-in role. */
+    public void seedBuiltInRoles() {
+        seedBuiltInRoles(defaultsDb());
+    }
+
     @SuppressWarnings("unchecked")
     private static void seedBuiltInRoles(MongoTemplate template) {
         for (Object[] r : BUILT_IN_ROLES) {
             String name = (String) r[0];
-            if (template.exists(Query.query(Criteria.where("name").is(name)), PermissionRole.class)) continue;
+            if (template.exists(Query.query(Criteria.where("id").is(name)), PermissionRole.class)) continue;
             try {
-                template.insert(new PermissionRole(null, name, (String) r[1], (Role) r[2], new java.util.ArrayList<>((List<String>) r[3]),
-                        true, "system", Instant.now()));
+                template.insert(new PermissionRole(name, (String) r[1], true, new java.util.ArrayList<>(List.of(PermissionDef.ALL)),
+                        new java.util.ArrayList<>((List<String>) r[2]), "system", Instant.now()));
             } catch (DuplicateKeyException ignored) {
                 // Another instance seeded it first.
             }
@@ -305,11 +306,6 @@ public class TenantService {
     /** The database of default roles and permissions (the security tenant's), exempt from the per-project on/off check. */
     public MongoTemplate defaultsDb() {
         return template(securityTenant);
-    }
-
-    /** A scope is {@link #DEFAULTS} or a project; either way the caller must already be a superadmin or otherwise allowed. */
-    public MongoTemplate scopeDb(String scope) {
-        return DEFAULTS.equals(scope) ? defaultsDb() : db(scope);
     }
 
     private static boolean isSuperadminRequest() {
