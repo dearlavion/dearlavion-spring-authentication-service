@@ -35,9 +35,9 @@ public class SuperAdminController {
     private static final int MAX_PAGE_SIZE = 100;
 
     public record CustomerSummary(String customer, String description, boolean enabled, long admins, long users, long pending,
-                                  int session, boolean configured) {}
-    /** {@code name} is only read when adding; {@code session} is in hours. */
-    public record CustomerRequest(String name, String description, Integer session) {}
+                                  int sessionTokenTimeout, int verificationTokenTimeout, boolean configured) {}
+    /** {@code name} is only read when adding; the timeouts are in minutes. */
+    public record CustomerRequest(String name, String description, Integer sessionTokenTimeout, Integer verificationTokenTimeout) {}
     public record PendingAdmin(String customer, UserView user) {}
     public record ProjectUser(String customer, UserView user) {}
     public record ProjectUserPage(List<ProjectUser> items, long total, int page, int size) {}
@@ -62,12 +62,12 @@ public class SuperAdminController {
     public CustomerSummary addCustomer(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                                        @RequestBody CustomerRequest body) {
         if (body == null) throw new BadRequestException("Nothing to create");
-        String customer = tenants.addCustomer(body.name(), body.description(), body.session());
+        String customer = tenants.addCustomer(body.name(), body.description(), body.sessionTokenTimeout(), body.verificationTokenTimeout());
         audit.record(actor.username(), "CUSTOMER_CREATE", customer, customer, null, "created");
         return summary(customer);
     }
 
-    /** Only the description and the session length can be edited. */
+    /** Only the description and the two timeouts can be edited. */
     @PatchMapping("/customers/{customer}")
     public CustomerSummary updateCustomer(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                                           @PathVariable String customer, @RequestBody CustomerRequest body) {
@@ -75,14 +75,15 @@ public class SuperAdminController {
         if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Not a customer");
         if (body == null) throw new BadRequestException("Nothing to update");
         String before = describe(customer);
-        tenants.updateCustomer(customer, body.description(), body.session());
+        tenants.updateCustomer(customer, body.description(), body.sessionTokenTimeout(), body.verificationTokenTimeout());
         audit.record(actor.username(), "CUSTOMER_UPDATE", customer, customer, before, describe(customer));
         return summary(customer);
     }
 
     private String describe(String customer) {
         var found = tenants.customer(customer);
-        return "session " + found.getSession() + "h, description " + (found.getDescription() == null ? "(none)" : found.getDescription());
+        return "session token " + tenants.sessionLength(customer).toMinutes() + "min, verification token "
+                + tenants.verificationLength(customer).toMinutes() + "min, description " + (found.getDescription() == null ? "(none)" : found.getDescription());
     }
 
     /**
@@ -110,7 +111,8 @@ public class SuperAdminController {
         long pending = userService.count(customer, ADMIN_ROLES, ApprovalStatus.PENDING);
         tenants.saveCounts(customer, admins, users, pending);
         return new CustomerSummary(customer, stored.getDescription(), tenants.isEnabled(customer), admins, users, pending,
-                stored.getSession(), tenants.isConfigured(customer));
+                (int) tenants.sessionLength(customer).toMinutes(), (int) tenants.verificationLength(customer).toMinutes(),
+                tenants.isConfigured(customer));
     }
 
     /** {@code role} is ADMIN (ADMIN and STAFF together) or USER; omitted means everyone. */

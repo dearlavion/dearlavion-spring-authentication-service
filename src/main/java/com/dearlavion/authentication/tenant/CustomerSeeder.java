@@ -19,6 +19,7 @@ public class CustomerSeeder implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         try {
+            tenants.migrateCustomerTimeouts();
             tenants.projects().forEach(tenants::customer);
         } catch (RuntimeException e) {
             log.warn("Could not add the configured customers to the 'customers' collection; each is added on first use", e);

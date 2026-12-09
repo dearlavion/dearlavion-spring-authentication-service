@@ -16,7 +16,10 @@ import org.springframework.data.mongodb.core.mapping.Document;
 @Document(collection = "customers")
 public class Customer {
 
-    public static final int DEFAULT_SESSION_HOURS = 12;
+    /** Minutes: 12 hours. */
+    public static final int DEFAULT_SESSION_TOKEN_TIMEOUT = 720;
+    /** Minutes. */
+    public static final int DEFAULT_VERIFICATION_TOKEN_TIMEOUT = 15;
 
     /** The slug sent as X-Customer. */
     @Id
@@ -27,6 +30,8 @@ public class Customer {
     private long request;
     /** Whether people can authenticate. */
     private boolean authentication;
-    /** How long a session lasts, in hours. */
-    private int session;
+    /** How long a session (and a login token) lasts, in minutes. */
+    private int sessionTokenTimeout;
+    /** How long an email verification link works, in minutes. */
+    private int verificationTokenTimeout;
 }

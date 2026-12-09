@@ -159,7 +159,7 @@ has it.
 
 | | |
 |---|---|
-| Customers | `GET /customers`, `POST /customers` `{name, description?, session?}` (name: 2-23 lowercase letters, numbers or dashes; authentication starts off), `PATCH /customers/{customer}` `{description?, session?}` (session in hours, 1-720, default 12), `PATCH /customers/{customer}/enabled` `{enabled}`. Stored in the security tenant's `customers` collection; those in `CUSTOMERS` are added at startup with authentication on |
+| Customers | `GET /customers`, `POST /customers` `{name, description?, sessionTokenTimeout?, verificationTokenTimeout?}` (name: 2-23 lowercase letters, numbers or dashes; authentication starts off), `PATCH /customers/{customer}` `{description?, sessionTokenTimeout?, verificationTokenTimeout?}` (minutes: session 1-43200, default 720 (12 h); verification 1-10080, default 15), `PATCH /customers/{customer}/enabled` `{enabled}`. Stored in the security tenant's `customers` collection; those in `CUSTOMERS` are added at startup with authentication on |
 | Users | `GET /projects/{customer}/users` (`role=ADMIN\|USER`, `status`, `q`, `page`, `size`), `GET /users` (all projects, or `customer`), `POST /projects/{customer}/users` `{username, email, password, roleId, firstname?, lastname?}`, `PATCH .../users/{username}/role` `{roleId}`, `PATCH .../users/{username}/approval` `{status, roleId}`, `PATCH .../users/{username}/active` |
 | Permissions | `GET /permissions` (`customer`: what it can use; `only`: just those naming it; `q`, `page`, `size`), `POST /permissions` `{name, description?, customers?}`, `PATCH /permissions/{id}`, `DELETE /permissions/{id}` (refused while a role links it) |
 | Roles | `GET /roles` (same filters), `POST /roles` `{name, description?, customers?, permissions?}`, `PATCH /roles/{id}` (any field), `DELETE /roles/{id}` (refused while users hold it) |
@@ -218,7 +218,7 @@ mvn spring-boot:run    # dev server on :9082
 | `KAFKA_ENABLED` / `KAFKA_BROKERS` / `KAFKA_CLIENT_ID` | true / `localhost:29092` / `dearlavion-spring-authentication-service-v3` |
 | `GOOGLE_ENABLED` / `GOOGLE_CLIENT_ID` | true / *(empty)* |
 | `SERVICE_KEY` | *(empty)* — shared secret for `/auth/internal/*` and `/auth/user/{username}`; generate with `openssl rand -hex 32` |
-| `SESSION_ACCESS_TTL_SECONDS` / `SESSION_REFRESH_TTL_DAYS` | 900 (15m) / 14. The refresh TTL now applies to superadmins only: a customer's sessions, and its `/auth/login` tokens, last its own `session` hours |
+| `SESSION_ACCESS_TTL_SECONDS` / `SESSION_REFRESH_TTL_DAYS` | 900 (15m) / 14. The refresh TTL now applies to superadmins only: a customer's sessions, and its `/auth/login` tokens, last its own `sessionTokenTimeout` minutes |
 | `SESSION_COOKIE_NAME` / `SESSION_COOKIE_PATH` / `SESSION_COOKIE_SECURE` | `dl_refresh` / `/auth` / `false`; the path must be the one the browser sees (e.g. `/api/v1/auth` behind a proxy), and `SESSION_COOKIE_SECURE=true` over https |
 | `SECURITY_TENANT` | `security` — tenant holding SUPERADMIN accounts; must also be listed in `CUSTOMERS` |
 | `FRONTEND_ORIGINS` | *(empty)* — extra CORS origins beyond the built-in dearlavion.site/localhost:4200/ngrok.pizza list |

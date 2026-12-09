@@ -78,7 +78,8 @@ public class TenantService {
     private static final long FLAG_TTL_MILLIS = 5_000;
     private static final Pattern CUSTOMER_NAME = Pattern.compile("^[a-z][a-z0-9-]{1,22}$");
     private static final Set<String> RESERVED_NAMES = Set.of("all", "defaults");
-    private static final int MAX_SESSION_HOURS = 720;
+    private static final int MAX_SESSION_TOKEN_TIMEOUT = 43_200; // 30 days, in minutes
+    private static final int MAX_VERIFICATION_TOKEN_TIMEOUT = 10_080; // 7 days, in minutes
     private record StoredCustomers(Set<String> names, long checkedAtMillis) {}
     private volatile StoredCustomers stored;
     private final ConcurrentMap<String, Flag> flags = new ConcurrentHashMap<>();
@@ -141,14 +142,15 @@ public class TenantService {
         org.bson.Document old = db.findById(name, org.bson.Document.class, "project_settings");
         boolean on = old == null || old.getBoolean("enabled", true);
         try {
-            return db.insert(new Customer(name, null, 0, 0, 0, on, Customer.DEFAULT_SESSION_HOURS));
+            return db.insert(new Customer(name, null, 0, 0, 0, on, Customer.DEFAULT_SESSION_TOKEN_TIMEOUT,
+                    Customer.DEFAULT_VERIFICATION_TOKEN_TIMEOUT));
         } catch (DuplicateKeyException e) {
             return db.findById(name, Customer.class);
         }
     }
 
     /** Adds a customer, with authentication off; its {@code authentication-<name>} database is created on first use. */
-    public String addCustomer(String name, String description, Integer sessionHours) {
+    public String addCustomer(String name, String description, Integer sessionTokenTimeout, Integer verificationTokenTimeout) {
         String slug = name == null ? "" : name.trim();
         // Atlas limits database names to 38 bytes, and "authentication-" takes 15.
         if (!CUSTOMER_NAME.matcher(slug).matches() || RESERVED_NAMES.contains(slug)) {
@@ -156,7 +158,8 @@ public class TenantService {
         }
         if (customers().contains(slug)) throw new ConflictException("A customer named \"" + slug + "\" already exists");
         Customer customer = new Customer(slug, cleanDescription(description), 0, 0, 0, false,
-                sessionHours == null ? Customer.DEFAULT_SESSION_HOURS : checkSession(sessionHours));
+                sessionTokenTimeout == null ? Customer.DEFAULT_SESSION_TOKEN_TIMEOUT : checkSession(sessionTokenTimeout),
+                verificationTokenTimeout == null ? Customer.DEFAULT_VERIFICATION_TOKEN_TIMEOUT : checkVerification(verificationTokenTimeout));
         try {
             template(securityTenant).insert(customer);
         } catch (DuplicateKeyException e) {
@@ -166,12 +169,13 @@ public class TenantService {
         return slug;
     }
 
-    /** Changes the description and/or session length; {@code null} leaves a value as it is. */
-    public void updateCustomer(String name, String description, Integer sessionHours) {
+    /** Changes the description and/or the timeouts (minutes); {@code null} leaves a value as it is. */
+    public void updateCustomer(String name, String description, Integer sessionTokenTimeout, Integer verificationTokenTimeout) {
         customer(name);
         Update update = new Update();
         if (description != null) update.set("description", cleanDescription(description));
-        if (sessionHours != null) update.set("session", checkSession(sessionHours));
+        if (sessionTokenTimeout != null) update.set("sessionTokenTimeout", checkSession(sessionTokenTimeout));
+        if (verificationTokenTimeout != null) update.set("verificationTokenTimeout", checkVerification(verificationTokenTimeout));
         if (!update.getUpdateObject().isEmpty()) {
             template(securityTenant).updateFirst(Query.query(Criteria.where("id").is(name)), update, Customer.class);
         }
@@ -184,15 +188,49 @@ public class TenantService {
 
     /** How long a session of this project lasts. */
     public Duration sessionLength(String name) {
-        int hours = customer(name).getSession();
-        return Duration.ofHours(hours > 0 ? hours : Customer.DEFAULT_SESSION_HOURS);
+        int minutes = customer(name).getSessionTokenTimeout();
+        return Duration.ofMinutes(minutes > 0 ? minutes : Customer.DEFAULT_SESSION_TOKEN_TIMEOUT);
     }
 
-    private static int checkSession(int hours) {
-        if (hours < 1 || hours > MAX_SESSION_HOURS) {
-            throw new BadRequestException("Session must be between 1 and " + MAX_SESSION_HOURS + " hours");
+    /** How long an email verification link of this project works. */
+    public Duration verificationLength(String name) {
+        int minutes = customer(name).getVerificationTokenTimeout();
+        return Duration.ofMinutes(minutes > 0 ? minutes : Customer.DEFAULT_VERIFICATION_TOKEN_TIMEOUT);
+    }
+
+    /**
+     * Customers saved before the timeouts were in minutes have {@code session} (hours): it becomes {@code sessionTokenTimeout},
+     * and any customer without a verification timeout gets the default. Safe to run on every start.
+     */
+    public void migrateCustomerTimeouts() {
+        MongoTemplate db = template(securityTenant);
+        Query old = Query.query(Criteria.where("session").exists(true));
+        for (org.bson.Document doc : db.find(old, org.bson.Document.class, "customers")) {
+            Object hours = doc.get("session");
+            Update update = new Update().unset("session");
+            if (hours instanceof Number n && doc.get("sessionTokenTimeout") == null) {
+                update.set("sessionTokenTimeout", n.intValue() * 60);
+            }
+            db.updateFirst(Query.query(Criteria.where("_id").is(doc.get("_id"))), update, "customers");
         }
-        return hours;
+        db.updateMulti(Query.query(Criteria.where("verificationTokenTimeout").exists(false)),
+                new Update().set("verificationTokenTimeout", Customer.DEFAULT_VERIFICATION_TOKEN_TIMEOUT), "customers");
+        db.updateMulti(Query.query(Criteria.where("sessionTokenTimeout").exists(false)),
+                new Update().set("sessionTokenTimeout", Customer.DEFAULT_SESSION_TOKEN_TIMEOUT), "customers");
+    }
+
+    private static int checkSession(int minutes) {
+        if (minutes < 1 || minutes > MAX_SESSION_TOKEN_TIMEOUT) {
+            throw new BadRequestException("Session token timeout must be between 1 and " + MAX_SESSION_TOKEN_TIMEOUT + " minutes");
+        }
+        return minutes;
+    }
+
+    private static int checkVerification(int minutes) {
+        if (minutes < 1 || minutes > MAX_VERIFICATION_TOKEN_TIMEOUT) {
+            throw new BadRequestException("Verification token timeout must be between 1 and " + MAX_VERIFICATION_TOKEN_TIMEOUT + " minutes");
+        }
+        return minutes;
     }
 
     private static String cleanDescription(String description) {
