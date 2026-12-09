@@ -3,7 +3,7 @@ package com.dearlavion.authentication.security;
 import com.dearlavion.authentication.access.AccessService;
 import com.dearlavion.authentication.common.exception.ApiError;
 import com.dearlavion.authentication.common.exception.ForbiddenException;
-import com.dearlavion.authentication.user.model.Role;
+import com.dearlavion.authentication.user.model.AccountType;
 import com.dearlavion.authentication.user.model.User;
 import com.dearlavion.authentication.user.UserService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,7 +25,7 @@ import java.util.Set;
  * service's own /auth/verify over HTTP), this runs inside the service that issues the tokens, so
  * it verifies locally: decode + check the Bearer JWT, look up the user in the token's own
  * `customer` claim (never a client-supplied header — the signed claim isn't attacker-controllable
- * the way a header would be), then require activeProfile ADMIN/STAFF.
+ * the way a header would be), then require a role that makes them an administrator.
  *
  * <p>Deliberately a plain Filter, not routed through Spring Security's authorizeHttpRequests —
  * this service has exactly one guarded route group, and reproducing store-engine-v2's own
@@ -38,7 +38,6 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class AdminAuthFilter extends OncePerRequestFilter {
 
-    private static final Set<Role> ADMIN_ROLES = Set.of(Role.ADMIN, Role.STAFF);
     public static final String ADMIN_USER_ATTRIBUTE = "adminUser";
 
     private final JwtTokenService jwtTokenService;
@@ -82,7 +81,7 @@ public class AdminAuthFilter extends OncePerRequestFilter {
             writeError(response, HttpStatus.UNAUTHORIZED, "Invalid or expired token");
             return;
         }
-        if (!ADMIN_ROLES.contains(user.getActiveProfile())) {
+        if (access.accountType(user) != AccountType.ADMIN) {
             writeError(response, HttpStatus.FORBIDDEN, "Admin access required");
             return;
         }

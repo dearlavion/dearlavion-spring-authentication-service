@@ -12,11 +12,10 @@ import com.dearlavion.authentication.common.exception.BadRequestException;
 import com.dearlavion.authentication.common.exception.ForbiddenException;
 import com.dearlavion.authentication.common.exception.UnauthorizedException;
 import com.dearlavion.authentication.security.JwtTokenService;
-import com.dearlavion.authentication.superadmin.PermissionRole;
+import com.dearlavion.authentication.superadmin.Role;
 import com.dearlavion.authentication.security.TokenClaims;
 import com.dearlavion.authentication.tenant.TenantService;
 import com.dearlavion.authentication.user.model.AuthType;
-import com.dearlavion.authentication.user.model.Role;
 import com.dearlavion.authentication.user.model.User;
 import com.dearlavion.authentication.user.UserService;
 import com.dearlavion.authentication.user.request.UserVoRequest;
@@ -60,10 +59,12 @@ public class AuthController {
     }
 
     /** The role a caller may actually be given: privileged ones need the provision secret, and SUPERADMIN additionally
-     * only exists in the security tenant. Anything else falls back to USER. */
-    private Role grantableRole(Role wanted, String customer, String secret) {
-        if (wanted == null || !canProvision(secret)) return Role.USER;
-        if (wanted == Role.SUPERADMIN) return tenants.isSecurityTenant(customer) ? Role.SUPERADMIN : Role.USER;
+     * only exists in the security tenant. Anything else falls back to USER; a role the customer can't assign is refused. */
+    private String grantableRole(String wanted, String customer, String secret) {
+        if (wanted == null || wanted.isBlank() || !canProvision(secret)) return Role.USER;
+        if (Role.SUPERADMIN.equals(wanted)) return tenants.isSecurityTenant(customer) ? Role.SUPERADMIN : Role.USER;
+        Role role = access.findRole(wanted);
+        if (role == null || !role.availableTo(customer)) throw new BadRequestException("Unknown role: " + wanted);
         return wanted;
     }
 
@@ -87,7 +88,7 @@ public class AuthController {
         AuthType type = googleEnabled ? parseType(typeParam) : AuthType.SIMPLE;
         if (type == AuthType.GOOGLE && googleToken != null) request = request.withGoogleToken(googleToken);
 
-        request = request.withActiveProfile(grantableRole(request.activeProfile(), customer, provisionSecretHeader));
+        request = request.withRole(grantableRole(request.role(), customer, provisionSecretHeader));
 
         AuthStrategy strategy = authService.resolve(type);
         User user = strategy.register(request, customer);
@@ -112,10 +113,10 @@ public class AuthController {
         userRouteGuard.assertMayAccess(customer, username, authHeader, serviceKeyHeader, provisionSecretHeader);
         // Role changes are gated by the same secret; without it, ignore any activeProfile in the
         // body (other profile fields still update).
-        if (u.activeProfile() != null) {
-            Role granted = canProvision(provisionSecretHeader) ? grantableRole(u.activeProfile(), customer, provisionSecretHeader) : null;
+        if (u.role() != null) {
+            String granted = canProvision(provisionSecretHeader) ? grantableRole(u.role(), customer, provisionSecretHeader) : null;
             // A role the caller may not grant (SUPERADMIN outside the security tenant) is ignored, not downgraded.
-            u = u.withActiveProfile(granted == Role.USER && u.activeProfile() != Role.USER ? null : granted);
+            u = u.withRole(Role.USER.equals(granted) && !Role.USER.equals(u.role()) ? null : granted);
         }
         User updated = userService.updateUser(customer, username, u);
         return Map.of("message", "User updated successfully", "username", updated.getUsername());
@@ -157,25 +158,6 @@ public class AuthController {
         return userService.toView(claims.customer(), updated);
     }
 
-    /** Public request for admin access to a project: created as a PENDING ADMIN that cannot sign in until a superadmin approves
-     * it and picks a permission. Needs no provision secret, which is exactly why it grants nothing by itself. */
-    @PostMapping("/admin-request")
-    public Map<String, String> requestAdmin(
-            @RequestHeader(value = "X-Customer", required = false) String customer,
-            @RequestBody UserVoRequest request
-    ) {
-        if (request == null || isBlank(request.username()) || isBlank(request.email()) || isBlank(request.password())) {
-            throw new BadRequestException("Username, email and password are required");
-        }
-        if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Admin requests are for customer tenants");
-        User user = userService.registerAdminRequest(customer, request);
-        return Map.of("message", "Request received, a superadmin will review it", "user", user.getUsername());
-    }
-
-    private static boolean isBlank(String s) {
-        return s == null || s.isBlank();
-    }
-
     @PostMapping("/login")
     public LoginResponse login(
             @RequestHeader(value = "X-Customer", required = false) String customer,
@@ -188,7 +170,7 @@ public class AuthController {
         userService.assertCanSignIn(user);
         // A project's token lasts its session length; superadmin tokens keep the configured lifetime.
         long ttl = tenants.isSecurityTenant(customer) ? jwtExpiresInSeconds : tenants.sessionLength(customer).toSeconds();
-        String token = jwtTokenService.generateToken(user.getUsername(), customer, user.getId(), ttl);
+        String token = jwtTokenService.generateToken(user.getUsername(), customer, user.getId(), user.getRole(), access.permissionsOf(customer, user), ttl);
         return new LoginResponse(token, authMapper.toLoginUserView(user, customer));
     }
 
@@ -241,10 +223,10 @@ public class AuthController {
         }
         // activeProfile (role) and customer (tenant) are additive — existing consumers ignore
         // them; store-engine uses the role for admin authz and the customer for tenant enforcement.
-        PermissionRole role = access.findRole(user.getRoleId());
+        Role role = access.findRole(user.getRole());
         Set<String> permissions = access.permissionsOf(claims.customer(), user, role);
-        return new VerifyResult(true, claims.username(), user.getEmail(), user.getId(), user.getActiveProfile(), claims.customer(),
-                AccessService.legacyPermission(permissions), user.getRoleId(), role == null ? null : role.getId(), List.copyOf(permissions));
+        return new VerifyResult(true, claims.username(), user.getEmail(), user.getId(), Role.typeOf(user.getRole(), role), claims.customer(),
+                AccessService.legacyPermission(permissions), user.getRole(), List.copyOf(permissions));
     }
 
     @PostMapping("/verify-google")

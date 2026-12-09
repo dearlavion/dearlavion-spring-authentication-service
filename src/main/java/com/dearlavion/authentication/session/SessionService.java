@@ -1,5 +1,6 @@
 package com.dearlavion.authentication.session;
 
+import com.dearlavion.authentication.access.AccessService;
 import com.dearlavion.authentication.common.exception.UnauthorizedException;
 import com.dearlavion.authentication.security.JwtTokenService;
 import com.dearlavion.authentication.session.SessionDtos.ProfileView;
@@ -33,6 +34,7 @@ public class SessionService {
 
     private final TenantService tenants;
     private final JwtTokenService jwtTokenService;
+    private final AccessService access;
 
     @Value("${app.session-access-ttl-seconds}")
     private long accessTtlSeconds;
@@ -54,7 +56,7 @@ public class SessionService {
         Duration ttl = refreshTtl(customer);
         db.insert(new RefreshToken(user.getId(), sha256(raw), Instant.now().plus(ttl)));
         long accessTtl = Math.min(accessTtlSeconds, ttl.toSeconds());
-        String token = jwtTokenService.generateToken(user.getUsername(), customer, user.getId(), accessTtl);
+        String token = jwtTokenService.generateToken(user.getUsername(), customer, user.getId(), user.getRole(), access.permissionsOf(customer, user), accessTtl);
         return new Session(new SessionResponse(token, accessTtl, profile(user, customer)), raw, ttl);
     }
 
@@ -66,7 +68,7 @@ public class SessionService {
         token.revoke();
         db.save(token);
         User user = db.findById(token.getUserId(), User.class);
-        if (user == null || !user.isActive() || !user.isApproved()) throw new UnauthorizedException("Session expired, please log in again");
+        if (user == null || !user.isActive() ) throw new UnauthorizedException("Session expired, please log in again");
         return start(user, customer);
     }
 
@@ -81,7 +83,7 @@ public class SessionService {
 
     public ProfileView profile(User u, String customer) {
         return new ProfileView(u.getId(), u.getUsername(), u.getEmail(), u.getFirstname(), u.getLastname(),
-                u.getBio(), u.getImage(), u.getActiveProfile(), customer);
+                u.getImage(), access.accountType(u), customer);
     }
 
     static String newOpaqueToken() {

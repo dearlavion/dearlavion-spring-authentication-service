@@ -5,11 +5,9 @@ import com.dearlavion.authentication.common.exception.ConflictException;
 import com.dearlavion.authentication.common.exception.NotFoundException;
 import com.dearlavion.authentication.common.exception.UnauthorizedException;
 import com.dearlavion.authentication.session.RefreshToken;
-import com.dearlavion.authentication.superadmin.PermissionRole;
+import com.dearlavion.authentication.superadmin.Role;
 import com.dearlavion.authentication.tenant.TenantService;
-import com.dearlavion.authentication.user.model.ApprovalStatus;
 import com.dearlavion.authentication.user.model.AuthType;
-import com.dearlavion.authentication.user.model.Role;
 import com.dearlavion.authentication.user.model.User;
 import com.dearlavion.authentication.user.request.UserVoRequest;
 import com.dearlavion.authentication.user.response.UserView;
@@ -107,38 +105,21 @@ public class UserService {
         return tenants.db(customer).save(user);
     }
 
-    /** Throws 401 unless the account may sign in: approved by a superadmin (if it needed that) and not deactivated. */
+    /** Throws 401 unless the account is active. */
     public void assertCanSignIn(User user) {
-        if (!user.isApproved()) {
-            throw new UnauthorizedException(user.effectiveStatus() == ApprovalStatus.PENDING
-                    ? "Account is pending approval" : "Account access was not approved");
-        }
         if (!user.isActive()) throw new UnauthorizedException("Account is deactivated");
     }
 
     public boolean canSignIn(User user) {
-        return user != null && user.isActive() && user.isApproved();
-    }
-
-    /** An admin account waiting for a superadmin: ADMIN role, PENDING, no permission until approved. */
-    public User registerAdminRequest(String customer, UserVoRequest vo) {
-        MongoTemplate db = tenants.db(customer);
-        User user = mapper.toEntity(vo.withActiveProfile(Role.ADMIN), AuthType.SIMPLE);
-        user.setStatus(ApprovalStatus.PENDING);
-        try {
-            return db.insert(user);
-        } catch (DuplicateKeyException e) {
-            throw new ConflictException("User already exists");
-        }
+        return user != null && user.isActive();
     }
 
     /**
-     * An account created by a superadmin with a role. An admin-type role means approved on the spot (there is nobody left to
-     * approve it); a user-type role is a plain user, like any registered one.
+     * An account created by a superadmin with a role; it can sign in at once.
      */
-    public User createAsSuperadmin(String customer, UserVoRequest vo, PermissionRole role) {
+    public User createAsSuperadmin(String customer, UserVoRequest vo, Role role) {
         MongoTemplate db = tenants.db(customer);
-        User user = mapper.toEntity(vo.withActiveProfile(role.accountType()), AuthType.SIMPLE);
+        User user = mapper.toEntity(vo.withRole(role.getId()), AuthType.SIMPLE);
         // POST /auth/register never stores names (see UserMapper.toEntity); here the superadmin typed them, so keep them.
         if (vo.firstname() != null && !vo.firstname().isBlank()) user.setFirstname(vo.firstname().trim());
         if (vo.lastname() != null && !vo.lastname().isBlank()) user.setLastname(vo.lastname().trim());
@@ -150,54 +131,30 @@ public class UserService {
         }
     }
 
-    /** Gives the user a role: it sets their access, and their legacy account type follows the role's. Assigning is also approving. */
-    public User assignRole(String customer, String username, PermissionRole role) {
+    /** Gives the user a role: their access follows it from then on. */
+    public User assignRole(String customer, String username, Role role) {
         User user = loadByUsernameOrThrow(customer, username);
         applyRole(user, role);
         return tenants.db(customer).save(user);
     }
 
-    private static void applyRole(User user, PermissionRole role) {
-        user.setRoleId(role.getId());
-        user.setActiveProfile(role.accountType());
-        user.setPermission(null);
-        user.setStatus(role.accountType() == Role.ADMIN ? ApprovalStatus.APPROVED : null);
-    }
-
-    /** Rejecting or sending an admin request back to pending: the account keeps no role while it isn't approved. */
-    public User holdRequest(String customer, String username, ApprovalStatus status) {
-        User user = loadByUsernameOrThrow(customer, username);
-        user.setStatus(status);
-        user.setRoleId(null);
-        user.setPermission(null);
-        return tenants.db(customer).save(user);
+    private static void applyRole(User user, Role role) {
+        user.setRole(role.getId());
     }
 
     public long countWithRole(String customer, String roleId) {
-        return tenants.db(customer).count(Query.query(Criteria.where("roleId").is(roleId)), User.class);
+        return tenants.db(customer).count(Query.query(Criteria.where("role").is(roleId)), User.class);
     }
 
     /** A role was renamed: its holders keep it. */
     public void renameRole(String customer, String from, String to) {
-        tenants.db(customer).updateMulti(Query.query(Criteria.where("roleId").is(from)), new Update().set("roleId", to), User.class);
+        tenants.db(customer).updateMulti(Query.query(Criteria.where("role").is(from)), new Update().set("role", to), User.class);
     }
 
-    /** A role's account type changed: everyone holding it follows, so their legacy ADMIN/USER stays in step. */
-    public void syncAccountType(String customer, String roleId, Role type) {
-        tenants.db(customer).updateMulti(Query.query(Criteria.where("roleId").is(roleId)),
-                new Update().set("activeProfile", type)
-                        .set("status", type == Role.ADMIN ? ApprovalStatus.APPROVED : null), User.class);
-    }
-
-    private static Criteria matching(List<Role> roles, ApprovalStatus status, String q) {
+    /** {@code admin}: true = only administrators (holders of an admin role), false = everyone else, null = all. */
+    private static Criteria matching(List<String> adminRoleIds, Boolean admin, String q) {
         List<Criteria> all = new ArrayList<>();
-        if (roles != null && !roles.isEmpty()) all.add(Criteria.where("activeProfile").in(roles));
-        if (status == ApprovalStatus.APPROVED) {
-            // Documents written before approvals existed have no status and count as approved.
-            all.add(Criteria.where("status").in(Arrays.asList(ApprovalStatus.APPROVED, null)));
-        } else if (status != null) {
-            all.add(Criteria.where("status").is(status));
-        }
+        if (admin != null) all.add(admin ? Criteria.where("role").in(adminRoleIds) : Criteria.where("role").nin(adminRoleIds));
         if (q != null && !q.isBlank()) {
             String pattern = ".*" + Pattern.quote(q.trim()) + ".*";
             all.add(new Criteria().orOperator(
@@ -209,23 +166,23 @@ public class UserService {
         return all.isEmpty() ? new Criteria() : new Criteria().andOperator(all);
     }
 
-    public long count(String customer, List<Role> roles, ApprovalStatus status) {
-        return tenants.db(customer).count(Query.query(matching(roles, status, null)), User.class);
+    public long count(String customer, Boolean admin) {
+        return tenants.db(customer).count(Query.query(matching(access.adminRoleIds(), admin, null)), User.class);
     }
 
     /** Filtered, paged list for the superadmin dashboard, ordered by username. */
-    public List<User> search(String customer, List<Role> roles, ApprovalStatus status, String q, int page, int size) {
-        return search(customer, roles, status, q, (long) page * size, size);
+    public List<User> search(String customer, Boolean admin, String q, int page, int size) {
+        return search(customer, admin, q, (long) page * size, size);
     }
 
     /** Same, from an arbitrary offset; the cross-project list pages through several tenants with it. */
-    public List<User> search(String customer, List<Role> roles, ApprovalStatus status, String q, long skip, int limit) {
-        Query query = Query.query(matching(roles, status, q)).with(Sort.by("username")).skip(skip).limit(limit);
+    public List<User> search(String customer, Boolean admin, String q, long skip, int limit) {
+        Query query = Query.query(matching(access.adminRoleIds(), admin, q)).with(Sort.by("username")).skip(skip).limit(limit);
         return tenants.db(customer).find(query, User.class);
     }
 
-    public long countMatching(String customer, List<Role> roles, ApprovalStatus status, String q) {
-        return tenants.db(customer).count(Query.query(matching(roles, status, q)), User.class);
+    public long countMatching(String customer, Boolean admin, String q) {
+        return tenants.db(customer).count(Query.query(matching(access.adminRoleIds(), admin, q)), User.class);
     }
 
     public UserView toView(String customer, User user) {
@@ -234,11 +191,11 @@ public class UserService {
 
     /** Views with each user's role name and permissions; the roles are read in one go, not per user. */
     public List<UserView> toViews(String customer, List<User> users) {
-        List<String> roleIds = users.stream().map(User::getRoleId).filter(java.util.Objects::nonNull).distinct().toList();
-        Map<String, PermissionRole> roles = access.findRoles(roleIds);
+        List<String> roleIds = users.stream().map(User::getRole).filter(java.util.Objects::nonNull).distinct().toList();
+        Map<String, Role> roles = access.findRoles(roleIds);
         return users.stream().map(u -> {
-            PermissionRole role = u.getRoleId() == null ? null : roles.get(u.getRoleId());
-            return mapper.toView(u, role == null ? null : role.getId(), access.permissionsOf(customer, u, role));
+            Role role = u.getRole() == null ? null : roles.get(u.getRole());
+            return mapper.toView(u, Role.typeOf(u.getRole(), role), access.permissionsOf(customer, u, role));
         }).toList();
     }
 }

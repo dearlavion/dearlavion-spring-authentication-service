@@ -45,7 +45,7 @@ restart. No new port, no new instance.
   — deliberately *not* a `MongoRepository`, since the database name isn't known until the request
   arrives. All user CRUD goes through those templates.
 - The **`CUSTOMERS` allowlist** rejects unknown/typo slugs (→ 400) so nobody can spawn arbitrary DBs.
-- **Admin** is by role: a user's `activeProfile` must be `ADMIN` or `STAFF`. Assigning those roles is
+- **Admin** is by role: a user's `role` must be an admin role (such as `ADMIN`). Assigning those roles is
   gated by the `X-Provision-Secret` header (matching the `PROVISION_SECRET` env).
 
 ---
@@ -94,15 +94,15 @@ curl -X POST http://localhost:9081/auth/register \
   -H 'content-type: application/json' -H 'X-Customer: travel-besty' \
   -d '{"username":"traveler","email":"traveler@example.com","password":"secret123"}'
 
-# an admin — pass activeProfile + the provisioning secret (one call, no separate promote)
+# an admin — pass role + the provisioning secret (one call, no separate promote)
 curl -X POST http://localhost:9081/auth/register \
   -H 'content-type: application/json' -H 'X-Customer: travel-besty' \
   -H 'X-Provision-Secret: <PROVISION_SECRET>' \
-  -d '{"username":"owner","email":"owner@example.com","password":"secret123","activeProfile":"ADMIN"}'
+  -d '{"username":"owner","email":"owner@example.com","password":"secret123","role":"ADMIN"}'
 ```
 
-Roles that grant admin: **`ADMIN`**, **`STAFF`**. `USER` is a regular user (the default). Assigning
-`ADMIN`/`STAFF` requires the `X-Provision-Secret` header — without it the user is created/kept `USER`.
+Roles that grant admin: **`ADMIN`** and any role linking `BASIC_*` permissions. `USER` is a regular user (the default). Assigning
+an admin role requires the `X-Provision-Secret` header — without it the user is created/kept `USER`.
 The same username/email may exist under a **different** customer — the tenants are fully separate.
 
 Once an admin exists, the rest of that tenant's users can be managed through **`/admin/users`**
@@ -120,7 +120,7 @@ EXPECTED_CUSTOMER=travel-besty            # this backend only accepts travel-bes
 
 Its `AuthenticationFilter` verifies each request against `/auth/verify` (which resolves the tenant
 from the token claim) and rejects any token whose `customer` ≠ `EXPECTED_CUSTOMER`. Admin routes
-additionally require an `ADMIN`/`STAFF` role.
+additionally require an admin role.
 
 > `AUTH_SERVER_URL` has no safe default — store-engine's falls back to `http://localhost:8081`,
 > which is *not* where this service runs. Getting it wrong makes every authenticated call return
@@ -177,7 +177,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $AUTH/auth/login \
 | Var | Example | Purpose |
 |---|---|---|
 | `CUSTOMERS` | `travel-besty,acme` | Allowlist of tenants this instance serves. Unknown `X-Customer` → 400. Default `dearlavion`. |
-| `PROVISION_SECRET` | *(unset)* | Required via `X-Provision-Secret` to assign `ADMIN`/`STAFF` at register/patch. Unset ⇒ privileged roles can't be set via the API. |
+| `PROVISION_SECRET` | *(unset)* | Required via `X-Provision-Secret` to assign an admin role at register/patch. Unset ⇒ privileged roles can't be set via the API. |
 | `MONGODB_URI` | `…/authentication?…` | Base connection to the cluster. Every query is routed to `authentication-<customer>`, so the DB in this URI is just the base default. |
 | `PORT` | `9081` | HTTP port. **Defaults to `9082`** so v3 can run beside v2 on 9081 — set it explicitly when v3 *is* the instance clients talk to. |
 | `JWT_SECRET` | *(unset)* | Base64 HS256 secret; defaults to the shared v1/v2 key so tokens interoperate. Override per environment — the default is in public source. |

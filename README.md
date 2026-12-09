@@ -26,8 +26,9 @@ touch. See **[ONBOARDING-A-CUSTOMER.md](ONBOARDING-A-CUSTOMER.md)** for the step
 Same three-level model as v2: a **customer** (tenant) is config; **users** and **admins** are
 created via the API, scoped by the `X-Customer` header.
 
-Roles (`activeProfile`) are `ADMIN`, `STAFF` (both privileged) and `USER` (default). Assigning a
-privileged role is gated by the `X-Provision-Secret` header (matching `PROVISION_SECRET`), so the
+A user holds one role, stored as `role` (the id of a role; `USER` by default; a superadmin's is `SUPERADMIN`). There is no
+`activeProfile` field: `activeProfile` in responses is worked out from the role (ADMIN, USER or SUPERADMIN) and never stored.
+Registering with another role (the body's `role`, or the old `activeProfile` name) is gated by the `X-Provision-Secret` header (matching `PROVISION_SECRET`), so the
 public signup endpoint can't self-grant admin.
 
 ```bash
@@ -40,7 +41,7 @@ curl -X POST http://localhost:9082/auth/register \
 curl -X POST http://localhost:9082/auth/register \
   -H 'Content-Type: application/json' -H 'X-Customer: dearlavion' \
   -H 'X-Provision-Secret: <PROVISION_SECRET>' \
-  -d '{"username":"owner","email":"owner@example.com","password":"secret123","activeProfile":"ADMIN"}'
+  -d '{"username":"owner","email":"owner@example.com","password":"secret123","role":"ADMIN"}'
 ```
 
 Without a valid `X-Provision-Secret`, both `register` and `PATCH /auth/user/{username}` silently
@@ -99,10 +100,10 @@ access token plus a rotating refresh token in an httpOnly, SameSite=Strict cooki
 | POST | `/auth/session/login` | `{username or email, password}` → `{token, expiresIn, user}` + refresh cookie |
 | POST | `/auth/session/refresh` | needs the cookie; rotates it (the old one stops working) and returns a new `{token, ...}` |
 | POST | `/auth/session/logout` | revokes the cookie's token, clears the cookie (204) |
-| GET | `/auth/me` | Bearer → the caller's own profile (`id, username, email, firstname, lastname, bio, image, activeProfile, customer`) |
-| PATCH | `/auth/me/profile` | Bearer; `{firstname?, lastname?, bio?}`, null leaves a field alone, `""` clears the bio |
+| GET | `/auth/me` | Bearer → the caller's own profile (`id, username, email, firstname, lastname, image, activeProfile, customer`) |
+| PATCH | `/auth/me/profile` | Bearer; `{firstname?, lastname?}`, null leaves a field alone |
 | POST | `/auth/me/verify-password` | Bearer; `{password}` → `{valid}`, for a backend to re-check the caller before a destructive action |
-| POST | `/auth/internal/users/lookup` | service-to-service: `X-Service-Key` + `X-Customer`; `{ids?:[…], usernames?:[…]}` (max 200 in all) → `[{id, username, email, firstname, lastname, bio}]`, only that tenant. Not a user token, since some callers serve visitors who aren't logged in. Always 401 while `SERVICE_KEY` is unset. |
+| POST | `/auth/internal/users/lookup` | service-to-service: `X-Service-Key` + `X-Customer`; `{ids?:[…], usernames?:[…]}` (max 200 in all) → `[{id, username, email, firstname, lastname}]`, only that tenant. Not a user token, since some callers serve visitors who aren't logged in. Always 401 while `SERVICE_KEY` is unset. |
 
 - Access tokens carry the user's id in a `uid` claim (also added to `/auth/login` tokens; v1/v2 verification ignores it).
   The Bearer endpoints above require `uid` and re-check that the user still exists and is active, which also stops a
@@ -118,7 +119,7 @@ access token plus a rotating refresh token in an httpOnly, SameSite=Strict cooki
 ## Admin user management (`/admin/users`)
 
 Guarded locally (no HTTP round-trip to itself): decode the Bearer JWT, resolve the tenant from its
-own signed `customer` claim (never a client header), require `activeProfile` ∈ `{ADMIN, STAFF}`.
+own signed `customer` claim (never a client header), require a role that makes them an administrator (an admin role).
 No token → 401; bad/expired token → 401; wrong role → 403.
 
 `GET /admin/users`, `GET /admin/users/{username}`, `POST /admin/users`,
@@ -140,19 +141,20 @@ has it.
   open to `ALL` or to every one of the role's customers.
 - **Built-in roles.** `ADMIN` (permissions `["ALL"]`: everything open to the customer) and `USER` (`BASIC_READ`). Both are for
   `ALL` customers and can't be changed or deleted.
-- **Account type** is derived, not stored: `USER` is a user; any other role linking a `BASIC_*` permission (or `ALL`) gives its
-  holders the legacy `activeProfile` ADMIN. The admin area requires ADMIN before it looks at permissions.
+- **Administrator** is derived from the role, not stored: `USER` is a normal user; any other role linking a `BASIC_*` permission (or
+  `ALL`) makes its holders administrators. The admin area requires that before it looks at permissions.
 - **Built in.** `BASIC_READ`, `BASIC_UPDATE` and `BASIC_DELETE` (projects `ALL`) gate `/admin/**` on this service by request type
   (GET/HEAD read, POST/PUT/PATCH update, DELETE delete) and can't be changed or deleted.
 - **Migration.** At startup older permissions (with a `key` field) and roles (with a `name` field) are converted, keeping copies in
   `permissions_old` and `roles_old`. Old `Admin` and `User` become `ADMIN` and `USER`. Back up the database before the first start.
-- **No role = legacy.** Accounts that predate roles keep their old access: ADMIN/STAFF get `BASIC_READ` and/or `BASIC_UPDATE` +
-  `BASIC_DELETE` from their stored READ/MODIFY/BOTH/NONE (none stored = both), a plain USER gets nothing.
-- **Approval.** `POST /auth/admin-request` (`X-Customer`; `{username, email, password}`) creates an ADMIN with status `PENDING`; it
-  can't sign in (login, refresh, `/auth/verify`, `/admin/**`) until a superadmin approves it **by giving it a role**.
-- **`POST /auth/verify`** returns `permissions` (the keys to check), `roleId`/`roleName`, and `permission` (the older
+- **Users.** `users` documents hold `role`. At startup `activeProfile`, `roleId` and the old `permission` are merged into it: the
+  role they held, else `SUPERADMIN`, else `ADMIN` for an old admin (none stored meant full access), else `USER`. An old admin
+  limited to READ, MODIFY or NONE becomes `USER` (logged).
+- **Administrators.** There is no admin request. A superadmin **promotes** a normal user (gives them an admin role: one that links
+  `BASIC_*` permissions) or **demotes** an administrator back to the built-in `USER`. An account can sign in while it is `active`.
+- **`POST /auth/verify`** returns `permissions` (the keys to check), `role`, `activeProfile` (derived) and `permission` (the older
   READ/MODIFY/BOTH/NONE view: update or delete counts as modify). The JWT doesn't carry them, so a change applies on the next verify.
-- `/admin/users` doesn't let a project admin set roles (creating ignores the body's `activeProfile`, updating can't change it).
+- `/admin/users` doesn't let a project admin set roles (creating ignores the body's `role`, updating can't change it).
   `SUPERADMIN` can only be created in the security tenant (register with `X-Provision-Secret`).
 
 **API** (Bearer token of a SUPERADMIN in the security tenant).
@@ -160,17 +162,17 @@ has it.
 | | |
 |---|---|
 | Customers | `GET /customers`, `POST /customers` `{name, description?, sessionTokenTimeout?, verificationTokenTimeout?}` (name: 2-23 lowercase letters, numbers or dashes; authentication starts off), `PATCH /customers/{customer}` `{description?, sessionTokenTimeout?, verificationTokenTimeout?}` (minutes: session 1-43200, default 720 (12 h); verification 1-10080, default 15), `PATCH /customers/{customer}/enabled` `{enabled}`. Stored in the security tenant's `customers` collection; those in `CUSTOMERS` are added at startup with authentication on |
-| Users | `GET /projects/{customer}/users` (`role=ADMIN\|USER`, `status`, `q`, `page`, `size`), `GET /users` (all projects, or `customer`), `POST /projects/{customer}/users` `{username, email, password, roleId, firstname?, lastname?}`, `PATCH .../users/{username}/role` `{roleId}`, `PATCH .../users/{username}/approval` `{status, roleId}`, `PATCH .../users/{username}/active` |
+| Users | `GET /projects/{customer}/users` (`role=ADMIN\|USER`, `q`, `page`, `size`), `GET /users` (all projects, or `customer`), `POST /projects/{customer}/users` `{username, email, password, roleId, firstname?, lastname?}`, `PATCH .../users/{username}/role` `{roleId}`, `PATCH .../users/{username}/promote` `{roleId}` (an admin role, for a normal user), `PATCH .../users/{username}/demote`, `PATCH .../users/{username}/active` |
 | Permissions | `GET /permissions` (`customer`: what it can use; `only`: just those naming it; `q`, `page`, `size`), `POST /permissions` `{name, description?, customers?}`, `PATCH /permissions/{id}`, `DELETE /permissions/{id}` (refused while a role links it) |
 | Roles | `GET /roles` (same filters), `POST /roles` `{name, description?, customers?, permissions?}`, `PATCH /roles/{id}` (any field), `DELETE /roles/{id}` (refused while users hold it) |
-| Other | `GET /approvals`, `GET /audit` |
+| Other | `GET /administrators` (every administrator, per customer; `customer`, `q`), `GET /audit` |
 
 Switching a project off (`enabled: false`) makes its sign-in, sign-up, refresh, `/auth/verify`, `/auth/me`, service lookups and
 `/admin/**` answer 403 (an invalid-token 401 for verify); this API still works on it. Access tokens that a backend verifies locally
 keep working until they expire.
 
 First superadmin: add `security` to `CUSTOMERS`, then `POST /auth/register` with `X-Customer: security`, `X-Provision-Secret`, and
-`"activeProfile":"SUPERADMIN"`. Decisions are recorded in `audit_log` in the security tenant's database.
+`"role":"SUPERADMIN"`. Decisions are recorded in `audit_log` in the security tenant's database.
 
 ### Password reset by email
 

@@ -1,6 +1,6 @@
 package com.dearlavion.authentication.session;
 
-import com.dearlavion.authentication.user.model.Role;
+import com.dearlavion.authentication.user.model.AccountType;
 
 import java.util.List;
 
@@ -11,13 +11,13 @@ public final class SessionDtos {
 
     /** The caller's own account (no password hash). */
     public record ProfileView(String id, String username, String email, String firstname, String lastname,
-                              String bio, String image, Role activeProfile, String customer) {}
+                              String image, AccountType activeProfile, String customer) {}
 
     /** Access token for the Authorization header; the refresh token travels only in the cookie. */
     public record SessionResponse(String token, long expiresIn, ProfileView user) {}
 
-    /** Null fields are left unchanged; send "" to clear the bio. */
-    public record ProfileUpdateRequest(String firstname, String lastname, String bio) {}
+    /** Null fields are left unchanged. */
+    public record ProfileUpdateRequest(String firstname, String lastname) {}
 
     public record PasswordCheckRequest(String password) {}
 
@@ -25,5 +25,5 @@ public final class SessionDtos {
     public record LookupRequest(List<String> ids, List<String> usernames) {}
 
     /** Just enough to show a person (a member list, a public page owner). */
-    public record LookupEntry(String id, String username, String email, String firstname, String lastname, String bio) {}
+    public record LookupEntry(String id, String username, String email, String firstname, String lastname) {}
 }

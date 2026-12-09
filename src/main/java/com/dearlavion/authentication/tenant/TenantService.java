@@ -6,7 +6,7 @@ import com.dearlavion.authentication.common.exception.BadRequestException;
 import com.dearlavion.authentication.common.exception.ConflictException;
 import com.dearlavion.authentication.common.exception.ForbiddenException;
 import com.dearlavion.authentication.session.RefreshToken;
-import com.dearlavion.authentication.superadmin.PermissionRole;
+import com.dearlavion.authentication.superadmin.Role;
 import com.dearlavion.authentication.superadmin.SuperAdminAuthFilter;
 import com.dearlavion.authentication.user.model.User;
 import com.mongodb.client.MongoClient;
@@ -71,8 +71,8 @@ public class TenantService {
 
     /** The roles every deployment has; they can't be changed or deleted. {name, description, permissions}. Open to ALL customers. */
     private static final Object[][] BUILT_IN_ROLES = {
-            {PermissionRole.ADMIN, "Admin", List.of(PermissionDef.ALL)},
-            {PermissionRole.USER, "basic user", List.of(AccessService.READ)},
+            {Role.ADMIN, "Admin", List.of(PermissionDef.ALL)},
+            {Role.USER, "basic user", List.of(AccessService.READ)},
     };
 
     private static final long FLAG_TTL_MILLIS = 5_000;
@@ -142,7 +142,7 @@ public class TenantService {
         org.bson.Document old = db.findById(name, org.bson.Document.class, "project_settings");
         boolean on = old == null || old.getBoolean("enabled", true);
         try {
-            return db.insert(new Customer(name, null, 0, 0, 0, on, Customer.DEFAULT_SESSION_TOKEN_TIMEOUT,
+            return db.insert(new Customer(name, null, 0, 0, on, Customer.DEFAULT_SESSION_TOKEN_TIMEOUT,
                     Customer.DEFAULT_VERIFICATION_TOKEN_TIMEOUT));
         } catch (DuplicateKeyException e) {
             return db.findById(name, Customer.class);
@@ -157,7 +157,7 @@ public class TenantService {
             throw new BadRequestException("Name must be 2-23 lowercase letters, numbers or dashes, starting with a letter");
         }
         if (customers().contains(slug)) throw new ConflictException("A customer named \"" + slug + "\" already exists");
-        Customer customer = new Customer(slug, cleanDescription(description), 0, 0, 0, false,
+        Customer customer = new Customer(slug, cleanDescription(description), 0, 0, false,
                 sessionTokenTimeout == null ? Customer.DEFAULT_SESSION_TOKEN_TIMEOUT : checkSession(sessionTokenTimeout),
                 verificationTokenTimeout == null ? Customer.DEFAULT_VERIFICATION_TOKEN_TIMEOUT : checkVerification(verificationTokenTimeout));
         try {
@@ -181,9 +181,9 @@ public class TenantService {
         }
     }
 
-    public void saveCounts(String name, long admins, long users, long request) {
+    public void saveCounts(String name, long admins, long users) {
         template(securityTenant).updateFirst(Query.query(Criteria.where("id").is(name)),
-                new Update().set("admins", admins).set("users", users).set("request", request), Customer.class);
+                new Update().set("admins", admins).set("users", users), Customer.class);
     }
 
     /** How long a session of this project lasts. */
@@ -293,7 +293,7 @@ public class TenantService {
             @Override
             public void writeType(TypeInformation<?> type, Bson sink) {
                 Class<?> written = type.getType();
-                if (written != PermissionDef.class && written != PermissionRole.class && written != Customer.class) super.writeType(type, sink);
+                if (written != PermissionDef.class && written != Role.class && written != Customer.class) super.writeType(type, sink);
             }
         });
         converter.afterPropertiesSet();
@@ -325,9 +325,9 @@ public class TenantService {
     private static void seedBuiltInRoles(MongoTemplate template) {
         for (Object[] r : BUILT_IN_ROLES) {
             String name = (String) r[0];
-            if (template.exists(Query.query(Criteria.where("id").is(name)), PermissionRole.class)) continue;
+            if (template.exists(Query.query(Criteria.where("id").is(name)), Role.class)) continue;
             try {
-                template.insert(new PermissionRole(name, (String) r[1], true, new java.util.ArrayList<>(List.of(PermissionDef.ALL)),
+                template.insert(new Role(name, (String) r[1], true, new java.util.ArrayList<>(List.of(PermissionDef.ALL)),
                         new java.util.ArrayList<>((List<String>) r[2]), "system", Instant.now()));
             } catch (DuplicateKeyException ignored) {
                 // Another instance seeded it first.

@@ -103,12 +103,6 @@ class SuperAdminFlowTest {
         return token("security", name);
     }
 
-    private void requestAdmin(String customer, String username) {
-        ResponseEntity<Map> r = call(HttpMethod.POST, "/auth/admin-request", customer, null,
-                Map.of("username", username, "email", username + "@" + customer + ".dev", "password", PASSWORD));
-        assertThat(r.getStatusCode()).isEqualTo(HttpStatus.OK);
-    }
-
     private static final String ROLES = "/superadmin/roles";
 
     private static final String PERMISSIONS = "/superadmin/permissions";
@@ -141,9 +135,13 @@ class SuperAdminFlowTest {
         return (List<Map>) call(HttpMethod.GET, ROLES + "?size=100" + query, null, root, null).getBody().get("items");
     }
 
-    private ResponseEntity<Map> approve(String superToken, String customer, String username, String status, String roleId) {
-        Map<String, Object> body = roleId == null ? Map.of("status", status) : Map.of("status", status, "roleId", roleId);
-        return call(HttpMethod.PATCH, "/superadmin/projects/" + customer + "/users/" + username + "/approval", null, superToken, body);
+    private ResponseEntity<Map> promote(String superToken, String customer, String username, String roleId) {
+        Map<String, Object> body = roleId == null ? Map.of() : Map.of("roleId", roleId);
+        return call(HttpMethod.PATCH, "/superadmin/projects/" + customer + "/users/" + username + "/promote", null, superToken, body);
+    }
+
+    private ResponseEntity<Map> demote(String superToken, String customer, String username) {
+        return call(HttpMethod.PATCH, "/superadmin/projects/" + customer + "/users/" + username + "/demote", null, superToken, Map.of());
     }
 
     private ResponseEntity<Map> assign(String superToken, String customer, String username, String roleId) {
@@ -165,43 +163,49 @@ class SuperAdminFlowTest {
     }
 
     @Test
-    void requestedAdminCannotSignInUntilGivenARoleAndTheRoleDrivesAccess() {
+    void aPromotedUserGetsAdminAccessThroughTheRoleAndDemotionTakesItAway() {
         String root = superadminToken();
-        String admin = unique("ada");
-        requestAdmin("acme", admin);
+        String user = unique("ada");
+        register("acme", user, "USER", false);
 
-        ResponseEntity<Map> pending = login("acme", admin);
-        assertThat(pending.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
-        assertThat(pending.getBody().get("message").toString()).contains("pending approval");
+        // A normal user can sign in but is not an administrator.
+        String plain = token("acme", user);
+        assertThat(readStatus(plain)).isEqualTo(HttpStatus.FORBIDDEN);
 
-        // Approving needs a role; an unknown one is refused too.
-        assertThat(approve(root, "acme", admin, "APPROVED", null).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(approve(root, "acme", admin, "APPROVED", "nope").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        // Promoting needs an admin role: none, an unknown one and a user-type one are all refused.
+        assertThat(promote(root, "acme", user, null).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(promote(root, "acme", user, "nope").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(promote(root, "acme", user, "USER").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
 
         String reader = createRole(root, "acme", unique("Reader"), "ADMIN", List.of("BASIC_READ"));
-        ResponseEntity<Map> approved = approve(root, "acme", admin, "APPROVED", reader);
-        assertThat(approved.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(approved.getBody()).containsEntry("status", "APPROVED").containsEntry("roleId", reader).containsEntry("activeProfile", "ADMIN");
-        assertThat((List) approved.getBody().get("permissions")).containsExactly("BASIC_READ");
+        ResponseEntity<Map> promoted = promote(root, "acme", user, reader);
+        assertThat(promoted.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(promoted.getBody()).containsEntry("role", reader).containsEntry("activeProfile", "ADMIN");
+        assertThat((List) promoted.getBody().get("permissions")).containsExactly("BASIC_READ");
 
-        String token = token("acme", admin);
+        String token = token("acme", user);
         assertThat(readStatus(token)).isEqualTo(HttpStatus.OK);
         assertThat(writeStatus(token)).isEqualTo(HttpStatus.FORBIDDEN);
         ResponseEntity<Map> verify = rest.postForEntity("/auth/verify", Map.of("token", token), Map.class);
-        assertThat(verify.getBody()).containsEntry("permission", "READ").containsEntry("activeProfile", "ADMIN").containsEntry("roleId", reader);
+        assertThat(verify.getBody()).containsEntry("permission", "READ").containsEntry("activeProfile", "ADMIN").containsEntry("role", reader);
         assertThat((List) verify.getBody().get("permissions")).containsExactly("BASIC_READ");
 
         // Editing the role applies to the same token straight away.
         assertThat(updateRole(root, reader, Map.of("permissions", List.of("BASIC_READ", "BASIC_UPDATE"))).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(writeStatus(token)).isEqualTo(HttpStatus.OK);
 
-        approve(root, "acme", admin, "REJECTED", null);
-        assertThat(login("acme", admin).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
-        assertThat(readStatus(token)).isEqualTo(HttpStatus.UNAUTHORIZED);
+        // An administrator is not promoted again; demoting makes them a normal user.
+        assertThat(promote(root, "acme", user, reader).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        ResponseEntity<Map> demoted = demote(root, "acme", user);
+        assertThat(demoted.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(demoted.getBody()).containsEntry("role", "USER").containsEntry("activeProfile", "USER");
+        assertThat(readStatus(token)).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(login("acme", user).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(demote(root, "acme", user).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
     @Test
-    void aRoleWithOnlyUpdateCanCreateButNotReadAndOneWithNothingCanDoNeither() {
+    void everyUserKeepsTheirOwnReadAndTheRoleAddsTheRest() {
         String root = superadminToken();
         String writerRole = createRole(root, "acme", unique("Writer"), "ADMIN", List.of("BASIC_UPDATE"));
         String emptyRole = createRole(root, "acme", unique("Nobody"), "ADMIN", List.of());
@@ -211,13 +215,14 @@ class SuperAdminFlowTest {
         assertThat(createUser(root, "acme", nobody, emptyRole).getStatusCode()).isEqualTo(HttpStatus.OK);
 
         String writerToken = token("acme", writer);
-        assertThat(readStatus(writerToken)).isEqualTo(HttpStatus.FORBIDDEN);
+        // BASIC_READ is on every user from the start, so a role limited to update still reads.
+        assertThat(readStatus(writerToken)).isEqualTo(HttpStatus.OK);
         assertThat(writeStatus(writerToken)).isEqualTo(HttpStatus.OK);
 
         String nobodyToken = token("acme", nobody);
-        assertThat(readStatus(nobodyToken)).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(readStatus(nobodyToken)).isEqualTo(HttpStatus.OK);
         assertThat(writeStatus(nobodyToken)).isEqualTo(HttpStatus.FORBIDDEN);
-        assertThat(rest.postForEntity("/auth/verify", Map.of("token", nobodyToken), Map.class).getBody()).containsEntry("permission", "NONE");
+        assertThat(rest.postForEntity("/auth/verify", Map.of("token", nobodyToken), Map.class).getBody()).containsEntry("permission", "READ");
     }
 
     @Test
@@ -235,7 +240,7 @@ class SuperAdminFlowTest {
         // update: PATCH and POST work, but not read or delete.
         String updaterToken = token("acme", updater);
         assertThat(status(HttpMethod.PATCH, "/admin/users/" + target, null, updaterToken, Map.of("firstname", "X"))).isEqualTo(HttpStatus.OK);
-        assertThat(readStatus(updaterToken)).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(readStatus(updaterToken)).isEqualTo(HttpStatus.OK);  // every user starts with BASIC_READ
         assertThat(writeStatus(updaterToken)).isEqualTo(HttpStatus.OK);  // POST needs BASIC_UPDATE too
         assertThat(status(HttpMethod.DELETE, "/admin/users/" + target, null, updaterToken, null)).isEqualTo(HttpStatus.FORBIDDEN);
 
@@ -302,7 +307,7 @@ class SuperAdminFlowTest {
     }
 
     @Test
-    void anAdminWithoutARoleKeepsTheirLegacyAccess() {
+    void aProvisionedAdminHoldsTheBuiltInAdminRole() {
         String legacy = unique("old");
         register("acme", legacy, "ADMIN", true);
         String token = token("acme", legacy);
@@ -311,7 +316,7 @@ class SuperAdminFlowTest {
         ResponseEntity<Map> verify = rest.postForEntity("/auth/verify", Map.of("token", token), Map.class);
         assertThat(verify.getBody()).containsEntry("permission", "BOTH").containsEntry("activeProfile", "ADMIN");
         assertThat((List) verify.getBody().get("permissions")).containsExactlyInAnyOrder("BASIC_DELETE", "BASIC_READ", "BASIC_UPDATE");
-        assertThat(verify.getBody().get("roleId")).isNull();
+        assertThat(verify.getBody()).containsEntry("role", "ADMIN");
     }
 
     @Test
@@ -493,8 +498,8 @@ class SuperAdminFlowTest {
         ResponseEntity<Map> admin = call(HttpMethod.POST, "/superadmin/projects/acme/users", null, root,
                 Map.of("username", adminName.toUpperCase(), "email", adminName + "@acme.dev", "password", PASSWORD, "firstname", "Cora", "roleId", adminRole));
         assertThat(admin.getStatusCode()).isEqualTo(HttpStatus.OK);
-        // Usernames are stored lower-case, like the other apps do; an admin-type role is approved on the spot.
-        assertThat(admin.getBody()).containsEntry("username", adminName).containsEntry("activeProfile", "ADMIN").containsEntry("status", "APPROVED");
+        // Usernames are stored lower-case, like the other apps do; an admin-type role makes an administrator.
+        assertThat(admin.getBody()).containsEntry("username", adminName).containsEntry("activeProfile", "ADMIN").containsEntry("role", adminRole);
         assertThat(readStatus(token("acme", adminName))).isEqualTo(HttpStatus.OK);
 
         String userName = unique("pat");
@@ -673,27 +678,31 @@ class SuperAdminFlowTest {
     }
 
     @Test
-    void listingFiltersByRoleStatusAndSearchAndApprovalsListPending() {
+    void listingFiltersByRoleAndSearchAndAdministratorsListsAdmins() {
         String root = superadminToken();
-        String pendingAdmin = unique("pend");
-        requestAdmin("other", pendingAdmin);
+        String admin = unique("adm");
+        assertThat(createUser(root, "other", admin, "ADMIN").getStatusCode()).isEqualTo(HttpStatus.OK);
         String member = unique("plain");
         register("other", member, "USER", false);
 
-        ResponseEntity<Map> admins = call(HttpMethod.GET, "/superadmin/projects/other/users?role=ADMIN&status=PENDING&q=" + pendingAdmin.substring(0, 6), null, root, null);
+        ResponseEntity<Map> admins = call(HttpMethod.GET, "/superadmin/projects/other/users?role=ADMIN&q=" + admin.substring(0, 6), null, root, null);
         assertThat(admins.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(((Number) admins.getBody().get("total")).intValue()).isEqualTo(1);
 
-        // Users written without a status count as approved.
-        ResponseEntity<Map> approvedUsers = call(HttpMethod.GET, "/superadmin/projects/other/users?role=USER&status=APPROVED&q=" + member, null, root, null);
-        assertThat(((Number) approvedUsers.getBody().get("total")).intValue()).isEqualTo(1);
+        ResponseEntity<Map> users = call(HttpMethod.GET, "/superadmin/projects/other/users?role=USER&q=" + member, null, root, null);
+        assertThat(((Number) users.getBody().get("total")).intValue()).isEqualTo(1);
 
-        ResponseEntity<List> approvals = callList("/superadmin/approvals", root);
-        assertThat(approvals.getBody()).anySatisfy(p -> assertThat(((Map) ((Map) p).get("user")).get("username")).isEqualTo(pendingAdmin));
+        ResponseEntity<List> administrators = callList("/superadmin/administrators?customer=other", root);
+        assertThat(administrators.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(administrators.getBody()).anySatisfy(p -> assertThat(((Map) ((Map) p).get("user")).get("username")).isEqualTo(admin));
+        assertThat(administrators.getBody()).noneSatisfy(p -> assertThat(((Map) ((Map) p).get("user")).get("username")).isEqualTo(member));
+        assertThat(callList("/superadmin/administrators", root).getBody())
+                .anySatisfy(p -> assertThat(((Map) ((Map) p).get("user")).get("username")).isEqualTo(admin));
 
         assertThat(status(HttpMethod.GET, "/superadmin/projects/nope/users", null, root, null)).isEqualTo(HttpStatus.BAD_REQUEST);
-        // Users don't take part in approvals.
-        assertThat(approve(root, "other", member, "APPROVED", "READ").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(status(HttpMethod.GET, "/superadmin/administrators?customer=nope", null, root, null)).isEqualTo(HttpStatus.BAD_REQUEST);
+        // A user is promoted, an administrator is demoted, not the other way round.
+        assertThat(demote(root, "other", member).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
 
         ResponseEntity<List> audit = callList("/superadmin/audit", root);
         assertThat(audit.getStatusCode()).isEqualTo(HttpStatus.OK);

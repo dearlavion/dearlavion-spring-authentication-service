@@ -1,8 +1,8 @@
 package com.dearlavion.authentication.user.model;
 
-/** Access role. ADMIN/STAFF are privileged (admin on consuming backends); USER is a normal user.
+/** What kind of account a user holds, worked out from their role. ADMIN/STAFF are privileged (admin on consuming backends); USER is a normal user.
  * SUPERADMIN exists only in the security tenant and manages admins across every project. */
-public enum Role {
+public enum AccountType {
     SUPERADMIN,
     ADMIN,
     STAFF,

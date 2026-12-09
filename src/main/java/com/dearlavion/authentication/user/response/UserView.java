@@ -1,13 +1,12 @@
 package com.dearlavion.authentication.user.response;
 
-import com.dearlavion.authentication.user.model.ApprovalStatus;
-import com.dearlavion.authentication.user.model.Role;
+import com.dearlavion.authentication.user.model.AccountType;
 
 import java.util.List;
 
 /** Public projection of a user (no password), returned by GET /auth/user/{username} and the admin user-management
- * endpoints. {@code roleId}/{@code roleName} are the role they hold (null for accounts that predate roles) and
- * {@code permissions} what that gives them. */
+ * endpoints. {@code role} is the role they hold and {@code permissions} what that gives them; {@code activeProfile} is what the
+ * role makes them (ADMIN, USER or SUPERADMIN), worked out when asked and never stored. */
 public record UserView(
         String username,
         String email,
@@ -15,11 +14,9 @@ public record UserView(
         String lastname,
         String phone,
         String image,
-        Role activeProfile,
+        AccountType activeProfile,
         boolean active,
-        ApprovalStatus status,
-        String roleId,
-        String roleName,
+        String role,
         List<String> permissions
 ) {
 }

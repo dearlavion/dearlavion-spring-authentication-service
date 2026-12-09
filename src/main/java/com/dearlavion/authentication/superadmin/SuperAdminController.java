@@ -4,8 +4,7 @@ import com.dearlavion.authentication.access.AccessService;
 import com.dearlavion.authentication.common.exception.BadRequestException;
 import com.dearlavion.authentication.tenant.TenantService;
 import com.dearlavion.authentication.user.UserService;
-import com.dearlavion.authentication.user.model.ApprovalStatus;
-import com.dearlavion.authentication.user.model.Role;
+import com.dearlavion.authentication.user.model.AccountType;
 import com.dearlavion.authentication.user.model.User;
 import com.dearlavion.authentication.user.request.UserVoRequest;
 import com.dearlavion.authentication.user.response.UserPage;
@@ -31,18 +30,14 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class SuperAdminController {
 
-    private static final List<Role> ADMIN_ROLES = List.of(Role.ADMIN, Role.STAFF);
     private static final int MAX_PAGE_SIZE = 100;
 
-    public record CustomerSummary(String customer, String description, boolean enabled, long admins, long users, long pending,
+    public record CustomerSummary(String customer, String description, boolean enabled, long admins, long users,
                                   int sessionTokenTimeout, int verificationTokenTimeout, boolean configured) {}
     /** {@code name} is only read when adding; the timeouts are in minutes. */
     public record CustomerRequest(String name, String description, Integer sessionTokenTimeout, Integer verificationTokenTimeout) {}
-    public record PendingAdmin(String customer, UserView user) {}
     public record ProjectUser(String customer, UserView user) {}
     public record ProjectUserPage(List<ProjectUser> items, long total, int page, int size) {}
-    /** Approving needs a role (assigning it is the approval); rejecting or sending back to pending needs none. */
-    public record ApprovalRequest(ApprovalStatus status, String roleId) {}
     public record CreateUserRequest(String username, String email, String password, String firstname, String lastname, String roleId) {}
     public record AssignRoleRequest(String roleId) {}
 
@@ -106,11 +101,10 @@ public class SuperAdminController {
 
     private CustomerSummary summary(String customer) {
         var stored = tenants.customer(customer);
-        long admins = userService.count(customer, ADMIN_ROLES, null);
-        long users = userService.count(customer, List.of(Role.USER), null);
-        long pending = userService.count(customer, ADMIN_ROLES, ApprovalStatus.PENDING);
-        tenants.saveCounts(customer, admins, users, pending);
-        return new CustomerSummary(customer, stored.getDescription(), tenants.isEnabled(customer), admins, users, pending,
+        long admins = userService.count(customer, true);
+        long users = userService.count(customer, false);
+        tenants.saveCounts(customer, admins, users);
+        return new CustomerSummary(customer, stored.getDescription(), tenants.isEnabled(customer), admins, users,
                 (int) tenants.sessionLength(customer).toMinutes(), (int) tenants.verificationLength(customer).toMinutes(),
                 tenants.isConfigured(customer));
     }
@@ -119,16 +113,15 @@ public class SuperAdminController {
     @GetMapping("/projects/{customer}/users")
     public UserPage users(@PathVariable String customer,
                           @RequestParam(required = false) String role,
-                          @RequestParam(required = false) ApprovalStatus status,
                           @RequestParam(required = false) String q,
                           @RequestParam(defaultValue = "0") int page,
                           @RequestParam(defaultValue = "20") int size) {
         tenants.assertCustomer(customer);
         int pageSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
         int pageIndex = Math.max(0, page);
-        List<Role> roles = roles(role);
-        List<UserView> items = userService.toViews(customer, userService.search(customer, roles, status, q, pageIndex, pageSize));
-        return new UserPage(items, userService.countMatching(customer, roles, status, q), pageIndex, pageSize);
+        Boolean admin = adminFilter(role);
+        List<UserView> items = userService.toViews(customer, userService.search(customer, admin, q, pageIndex, pageSize));
+        return new UserPage(items, userService.countMatching(customer, admin, q), pageIndex, pageSize);
     }
 
     /**
@@ -151,34 +144,42 @@ public class SuperAdminController {
         }
         int pageSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
         int pageIndex = Math.max(0, page);
-        List<Role> roles = roles(role);
+        Boolean admin = adminFilter(role);
 
         long total = 0;
         long[] counts = new long[projects.size()];
         for (int i = 0; i < counts.length; i++) {
-            counts[i] = userService.countMatching(projects.get(i), roles, null, q);
+            counts[i] = userService.countMatching(projects.get(i), admin, q);
             total += counts[i];
         }
         List<ProjectUser> items = new ArrayList<>();
         for (ProjectPaging.Segment s : ProjectPaging.plan(projects, counts, pageIndex, pageSize)) {
-            List<UserView> views = userService.toViews(s.project(), userService.search(s.project(), roles, null, q, s.skip(), s.take()));
+            List<UserView> views = userService.toViews(s.project(), userService.search(s.project(), admin, q, s.skip(), s.take()));
             views.forEach(v -> items.add(new ProjectUser(s.project(), v)));
         }
         return new ProjectUserPage(items, total, pageIndex, pageSize);
     }
 
-    @GetMapping("/approvals")
-    public List<PendingAdmin> approvals() {
-        List<PendingAdmin> pending = new ArrayList<>();
-        for (String customer : tenants.customers()) {
-            if (tenants.isSecurityTenant(customer)) continue;
-            userService.toViews(customer, userService.search(customer, ADMIN_ROLES, ApprovalStatus.PENDING, null, 0, MAX_PAGE_SIZE))
-                    .forEach(v -> pending.add(new PendingAdmin(customer, v)));
+    /** Every administrator, ordered by customer then username; {@code customer} narrows it to one. */
+    @GetMapping("/administrators")
+    public List<ProjectUser> administrators(@RequestParam(required = false) String customer, @RequestParam(required = false) String q) {
+        List<String> projects;
+        if (customer == null || customer.isBlank()) {
+            projects = tenants.projects();
+        } else {
+            tenants.assertCustomer(customer);
+            if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Not a customer");
+            projects = List.of(customer);
         }
-        return pending;
+        List<ProjectUser> admins = new ArrayList<>();
+        for (String project : projects) {
+            userService.toViews(project, userService.search(project, true, q, 0, MAX_PAGE_SIZE))
+                    .forEach(v -> admins.add(new ProjectUser(project, v)));
+        }
+        return admins;
     }
 
-    /** Creates an account with a role: an admin-type role is approved straight away, a user-type role makes a plain user. */
+    /** Creates an account with a role; it can sign in straight away. */
     @PostMapping("/projects/{customer}/users")
     public UserView create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                            @PathVariable String customer, @RequestBody CreateUserRequest body) {
@@ -190,26 +191,42 @@ public class SuperAdminController {
         if (!USERNAME.matcher(username).matches()) throw new BadRequestException("Username must be 3-40 letters, numbers, dots, dashes or underscores");
         if (!email.contains("@")) throw new BadRequestException("A valid email is required");
         if (body.password() == null || body.password().length() < 8) throw new BadRequestException("Password must be at least 8 characters");
-        PermissionRole role = roleOrThrow(customer, body.roleId());
+        Role role = roleOrThrow(customer, body.roleId());
 
-        UserVoRequest vo = new UserVoRequest(username, body.firstname(), body.lastname(), email, null, body.password(), null, role.accountType(), null);
+        UserVoRequest vo = new UserVoRequest(username, body.firstname(), body.lastname(), email, null, body.password(), null, role.getId(), null);
         User created = userService.createAsSuperadmin(customer, vo, role);
         audit.record(actor.username(), "CREATE", customer, username, null, role.getId());
         return userService.toView(customer, created);
     }
 
-    /** Approve (by giving a role), reject, or send an admin request back to pending. Only ADMIN/STAFF accounts take part. */
-    @PatchMapping("/projects/{customer}/users/{username}/approval")
-    public UserView decide(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
-                           @PathVariable String customer, @PathVariable String username, @RequestBody ApprovalRequest body) {
+    /** Makes a normal user an administrator by giving them an admin role (one that links BASIC_* permissions). */
+    @PatchMapping("/projects/{customer}/users/{username}/promote")
+    public UserView promote(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+                            @PathVariable String customer, @PathVariable String username, @RequestBody AssignRoleRequest body) {
         tenants.assertCustomer(customer);
-        if (body == null || body.status() == null) throw new BadRequestException("Status is required");
+        if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Not a customer");
         User target = userService.loadByUsernameOrThrow(customer, username);
-        if (!ADMIN_ROLES.contains(target.getActiveProfile())) throw new BadRequestException("Only admin accounts need approval");
-        PermissionRole role = body.status() == ApprovalStatus.APPROVED ? roleOrThrow(customer, body.roleId()) : null;
+        if (access.accountType(target) != AccountType.USER) throw new BadRequestException("Only a normal user can be promoted; change an administrator's role instead");
+        Role role = roleOrThrow(customer, body == null ? null : body.roleId());
+        if (role.accountType() != AccountType.ADMIN) throw new BadRequestException("Choose an admin role: one that links BASIC_* permissions");
         String before = describe(customer, target);
-        User saved = role != null ? userService.assignRole(customer, username, role) : userService.holdRequest(customer, username, body.status());
-        audit.record(actor.username(), "APPROVAL", customer, username, before, describe(customer, saved));
+        User saved = userService.assignRole(customer, username, role);
+        audit.record(actor.username(), "PROMOTE", customer, username, before, describe(customer, saved));
+        return userService.toView(customer, saved);
+    }
+
+    /** Turns an administrator back into a normal user (the built-in USER role). */
+    @PatchMapping("/projects/{customer}/users/{username}/demote")
+    public UserView demote(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+                           @PathVariable String customer, @PathVariable String username) {
+        tenants.assertCustomer(customer);
+        if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Not a customer");
+        User target = userService.loadByUsernameOrThrow(customer, username);
+        if (access.accountType(target) != AccountType.ADMIN) throw new BadRequestException("Not an administrator");
+        Role role = roleOrThrow(customer, Role.USER);
+        String before = describe(customer, target);
+        User saved = userService.assignRole(customer, username, role);
+        audit.record(actor.username(), "DEMOTE", customer, username, before, describe(customer, saved));
         return userService.toView(customer, saved);
     }
 
@@ -219,17 +236,17 @@ public class SuperAdminController {
                                @PathVariable String customer, @PathVariable String username, @RequestBody AssignRoleRequest body) {
         tenants.assertCustomer(customer);
         User target = userService.loadByUsernameOrThrow(customer, username);
-        if (target.getActiveProfile() == Role.SUPERADMIN) throw new BadRequestException("Superadmin accounts can't be changed here");
-        PermissionRole role = roleOrThrow(customer, body == null ? null : body.roleId());
+        if (Role.SUPERADMIN.equals(target.getRole())) throw new BadRequestException("Superadmin accounts can't be changed here");
+        Role role = roleOrThrow(customer, body == null ? null : body.roleId());
         String before = describe(customer, target);
         User saved = userService.assignRole(customer, username, role);
         audit.record(actor.username(), "ROLE_ASSIGN", customer, username, before, describe(customer, saved));
         return userService.toView(customer, saved);
     }
 
-    private PermissionRole roleOrThrow(String customer, String roleId) {
+    private Role roleOrThrow(String customer, String roleId) {
         if (roleId == null || roleId.isBlank()) throw new BadRequestException("Choose a role");
-        PermissionRole role = access.findRole(roleId);
+        Role role = access.findRole(roleId);
         if (role == null || !role.availableTo(customer)) throw new BadRequestException("That role isn't available to " + customer);
         return role;
     }
@@ -239,7 +256,7 @@ public class SuperAdminController {
                               @PathVariable String customer, @PathVariable String username, @RequestBody Map<String, Boolean> body) {
         tenants.assertCustomer(customer);
         User target = userService.loadByUsernameOrThrow(customer, username);
-        if (target.getActiveProfile() == Role.SUPERADMIN) throw new BadRequestException("Superadmin accounts can't be changed here");
+        if (Role.SUPERADMIN.equals(target.getRole())) throw new BadRequestException("Superadmin accounts can't be changed here");
         boolean active = Boolean.TRUE.equals(body.get("active"));
         User saved = userService.setActive(customer, username, active);
         audit.record(actor.username(), active ? "ACTIVATE" : "DEACTIVATE", customer, username, String.valueOf(target.isActive()), String.valueOf(active));
@@ -253,17 +270,17 @@ public class SuperAdminController {
                 .with(Sort.by(Sort.Direction.DESC, "at")).limit(n), AuditEntry.class);
     }
 
-    private static List<Role> roles(String role) {
-        if (role == null || role.isBlank()) return List.of();
+    /** ADMIN means administrators, USER everyone else; omitted means everyone. */
+    private static Boolean adminFilter(String role) {
+        if (role == null || role.isBlank()) return null;
         return switch (role.trim().toUpperCase()) {
-            case "ADMIN" -> ADMIN_ROLES;
-            case "USER" -> List.of(Role.USER);
+            case "ADMIN" -> true;
+            case "USER" -> false;
             default -> throw new BadRequestException("role must be ADMIN or USER");
         };
     }
 
     private String describe(String customer, User u) {
-        PermissionRole role = access.findRole(u.getRoleId());
-        return u.effectiveStatus() + (role != null ? "/" + role.getId() : "");
+        return (u.isActive() ? "active" : "inactive") + "/" + u.getRole();
     }
 }

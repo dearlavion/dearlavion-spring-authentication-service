@@ -56,7 +56,17 @@ public class JwtTokenService {
      * caller-chosen lifetime, so a session can use a short-lived access token plus a refresh token.
      */
     public String generateToken(String username, String customer, String userId, long ttlSeconds) {
+        return generateToken(username, customer, userId, null, null, ttlSeconds);
+    }
+
+    /**
+     * As above, plus the user's {@code role} and effective {@code permissions} as they were when the token was issued. They are a
+     * convenience for clients: servers must still check live (POST /auth/verify), since a change doesn't reach tokens already issued.
+     */
+    public String generateToken(String username, String customer, String userId, String role, java.util.Collection<String> permissions, long ttlSeconds) {
         Map<String, Object> claims = new HashMap<>();
+        if (role != null) claims.put("role", role);
+        if (permissions != null) claims.put("permissions", new java.util.ArrayList<>(permissions));
         claims.put(CLAIM_USERNAME, username);
         claims.put(CLAIM_CUSTOMER, customer);
         if (userId != null) claims.put(CLAIM_USER_ID, userId);

@@ -5,7 +5,6 @@ import com.dearlavion.authentication.security.JwtTokenService;
 import com.dearlavion.authentication.security.TokenClaims;
 import com.dearlavion.authentication.tenant.TenantService;
 import com.dearlavion.authentication.user.UserService;
-import com.dearlavion.authentication.user.model.Role;
 import com.dearlavion.authentication.user.model.User;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
@@ -64,7 +63,7 @@ public class SuperAdminAuthFilter extends OncePerRequestFilter {
             writeError(response, HttpStatus.UNAUTHORIZED, "Invalid or expired token");
             return;
         }
-        if (user.getActiveProfile() != Role.SUPERADMIN) {
+        if (!Role.SUPERADMIN.equals(user.getRole())) {
             writeError(response, HttpStatus.FORBIDDEN, "Superadmin access required");
             return;
         }

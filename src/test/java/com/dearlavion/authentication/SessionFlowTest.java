@@ -161,17 +161,16 @@ class SessionFlowTest {
         String token = (String) sessionLogin("acme", name, "s3cret!pw").getBody().get("token");
 
         ResponseEntity<Map> updated = rest.exchange("/auth/me/profile", HttpMethod.PATCH,
-                new HttpEntity<>(Map.of("bio", "Content strategist"), headers(null, token, null)), Map.class);
+                new HttpEntity<>(Map.of("lastname", "Doe"), headers(null, token, null)), Map.class);
         assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(updated.getBody()).containsEntry("bio", "Content strategist").containsEntry("firstname", "Dana");
+        assertThat(updated.getBody()).containsEntry("lastname", "Doe").containsEntry("firstname", "Dana");
 
         ResponseEntity<Map> renamed = rest.exchange("/auth/me/profile", HttpMethod.PATCH,
-                new HttpEntity<>(Map.of("firstname", "Dana D.", "bio", ""), headers(null, token, null)), Map.class);
-        assertThat(renamed.getBody()).containsEntry("firstname", "Dana D.");
-        assertThat(renamed.getBody().get("bio")).isNull();
+                new HttpEntity<>(Map.of("firstname", "Dana D."), headers(null, token, null)), Map.class);
+        assertThat(renamed.getBody()).containsEntry("firstname", "Dana D.").containsEntry("lastname", "Doe");
 
         ResponseEntity<Map> tooLong = rest.exchange("/auth/me/profile", HttpMethod.PATCH,
-                new HttpEntity<>(Map.of("bio", "x".repeat(2001)), headers(null, token, null)), Map.class);
+                new HttpEntity<>(Map.of("firstname", "x".repeat(2001)), headers(null, token, null)), Map.class);
         assertThat(tooLong.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
@@ -214,7 +213,7 @@ class SessionFlowTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> fay = (Map<String, Object>) people(byId).get(0);
         assertThat(fay).containsEntry("username", a).containsEntry("firstname", "Fay");
-        assertThat(fay.keySet()).containsExactlyInAnyOrder("id", "username", "email", "firstname", "lastname", "bio");
+        assertThat(fay.keySet()).containsExactlyInAnyOrder("id", "username", "email", "firstname", "lastname");
 
         assertThat(people(lookup("test-service-key", "acme", Map.of("usernames", List.of(a, b))))).hasSize(2);
         assertThat(people(lookup("test-service-key", "acme", Map.of("ids", List.of(idA), "usernames", List.of(b))))).hasSize(2);

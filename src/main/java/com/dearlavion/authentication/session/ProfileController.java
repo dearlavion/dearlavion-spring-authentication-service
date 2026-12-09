@@ -39,7 +39,6 @@ public class ProfileController {
 
     private static final int MAX_LOOKUP = 200;
     private static final int MAX_NAME = 120;
-    private static final int MAX_BIO = 2000;
 
     private final BearerUser bearer;
     private final UserService userService;
@@ -61,13 +60,12 @@ public class ProfileController {
                                      @RequestBody ProfileUpdateRequest body) {
         Caller c = bearer.resolve(auth);
         if (body == null) throw new BadRequestException("Nothing to update");
-        if (tooLong(body.firstname(), MAX_NAME) || tooLong(body.lastname(), MAX_NAME) || tooLong(body.bio(), MAX_BIO)) {
-            throw new BadRequestException("Name or bio is too long");
+        if (tooLong(body.firstname(), MAX_NAME) || tooLong(body.lastname(), MAX_NAME)) {
+            throw new BadRequestException("Name is too long");
         }
         User user = c.user();
         if (body.firstname() != null) user.setFirstname(body.firstname().trim());
         if (body.lastname() != null) user.setLastname(body.lastname().trim());
-        if (body.bio() != null) user.setBio(body.bio().isBlank() ? null : body.bio().trim());
         tenants.db(c.customer()).save(user);
         return sessions.profile(user, c.customer());
     }
@@ -105,7 +103,7 @@ public class ProfileController {
         if (!usernames.isEmpty()) matches.add(Criteria.where("username").in(usernames));
         Criteria any = new Criteria().orOperator(matches);
         return tenants.db(customer).find(Query.query(any), User.class).stream()
-                .map(u -> new LookupEntry(u.getId(), u.getUsername(), u.getEmail(), u.getFirstname(), u.getLastname(), u.getBio()))
+                .map(u -> new LookupEntry(u.getId(), u.getUsername(), u.getEmail(), u.getFirstname(), u.getLastname()))
                 .toList();
     }
 

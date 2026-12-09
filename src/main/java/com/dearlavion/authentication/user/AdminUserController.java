@@ -3,7 +3,6 @@ package com.dearlavion.authentication.user;
 import com.dearlavion.authentication.security.AdminAuthFilter;
 import com.dearlavion.authentication.security.AdminRequestUser;
 import com.dearlavion.authentication.user.model.AuthType;
-import com.dearlavion.authentication.user.model.Role;
 import com.dearlavion.authentication.user.request.UserVoRequest;
 import com.dearlavion.authentication.user.response.UserView;
 import lombok.RequiredArgsConstructor;
@@ -38,13 +37,13 @@ public class AdminUserController {
     @PostMapping
     public UserView create(@RequestAttribute(AdminAuthFilter.ADMIN_USER_ATTRIBUTE) AdminRequestUser admin,
                             @RequestBody UserVoRequest body) {
-        return userService.toView(admin.customer(), userService.registerUser(admin.customer(), body.withActiveProfile(Role.USER), AuthType.SIMPLE));
+        return userService.toView(admin.customer(), userService.registerUser(admin.customer(), body.withRole(null), AuthType.SIMPLE));
     }
 
     @PatchMapping("/{username}")
     public UserView update(@RequestAttribute(AdminAuthFilter.ADMIN_USER_ATTRIBUTE) AdminRequestUser admin,
                             @PathVariable String username, @RequestBody UserVoRequest body) {
-        return userService.toView(admin.customer(), userService.updateUser(admin.customer(), username, body.withActiveProfile(null)));
+        return userService.toView(admin.customer(), userService.updateUser(admin.customer(), username, body.withRole(null)));
     }
 
     @PatchMapping("/{username}/active")

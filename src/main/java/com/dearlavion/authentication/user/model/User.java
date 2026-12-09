@@ -5,6 +5,9 @@ import lombok.Setter;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * A user. Same `users` collection and field names as the Java v1 / NestJS v2 services so all
  * stacks read the same documents. Passwords are bcrypt hashes (interoperable across Spring's
@@ -33,10 +36,6 @@ public class User {
     private String password;
 
     private String image;
-    /** Free-text profile blurb (set via PATCH /auth/me/profile); null for users who never set one. */
-    private String bio;
-
-    private Role activeProfile = Role.USER;
 
     private AuthType type = AuthType.SIMPLE;
 
@@ -44,24 +43,10 @@ public class User {
      * document, so orders/payments/kits elsewhere that reference this user by id aren't orphaned. */
     private boolean active = true;
 
-    /** The role this user holds (a project role or a default one); null for accounts that predate roles, which keep their legacy access. */
-    private String roleId;
+    /** The role this user holds: the id of a role in the security tenant's {@code roles} collection, or SUPERADMIN. Defaults to USER. */
+    private String role = "USER";
 
-    /** Approval state of a privileged account; null (every document written before this existed) means APPROVED. */
-    private ApprovalStatus status;
+    /** What this user may do besides what their role gives them (permission names). New users start with BASIC_READ. */
+    private List<String> permissions = new ArrayList<>(List.of("BASIC_READ"));
 
-    /** What an approved admin may do; null means BOTH, so admins that predate permissions keep full access. */
-    private Permission permission;
-
-    public ApprovalStatus effectiveStatus() {
-        return status != null ? status : ApprovalStatus.APPROVED;
-    }
-
-    public Permission effectivePermission() {
-        return permission != null ? permission : Permission.BOTH;
-    }
-
-    public boolean isApproved() {
-        return effectiveStatus() == ApprovalStatus.APPROVED;
-    }
 }

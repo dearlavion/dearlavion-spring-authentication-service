@@ -102,7 +102,7 @@ public class PermissionController {
             checkNameFree(name, id);
             permission.setId(name);
             insert(permission);
-            db.updateMulti(Query.query(Criteria.where("permissions").is(id)), new Update().set("permissions.$", name), PermissionRole.class);
+            db.updateMulti(Query.query(Criteria.where("permissions").is(id)), new Update().set("permissions.$", name), Role.class);
             db.remove(Query.query(Criteria.where("id").is(id)), PermissionDef.class);
         }
         record(actor, "PERMISSION_UPDATE", name, before, summary(permission));
@@ -145,15 +145,15 @@ public class PermissionController {
 
     /** Taking a customer away is refused while a role of that customer still links the permission. */
     private void checkStillAvailable(PermissionDef permission) {
-        for (PermissionRole role : rolesLinking(permission.getId())) {
+        for (Role role : rolesLinking(permission.getId())) {
             if (!permission.allowedFor(role.getCustomers())) {
                 throw new ConflictException("Still linked to the role " + role.getId() + "; unlink it first");
             }
         }
     }
 
-    private List<PermissionRole> rolesLinking(String name) {
-        return tenants.defaultsDb().find(Query.query(Criteria.where("permissions").is(name)), PermissionRole.class);
+    private List<Role> rolesLinking(String name) {
+        return tenants.defaultsDb().find(Query.query(Criteria.where("permissions").is(name)), Role.class);
     }
 
     private static String cleanName(String raw) {

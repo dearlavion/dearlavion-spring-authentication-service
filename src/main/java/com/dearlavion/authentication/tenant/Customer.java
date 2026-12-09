@@ -8,7 +8,7 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 /**
  * One customer (an app that signs in through this service), in the {@code customers} collection of the security tenant's
- * database. {@code admins}, {@code users} and {@code request} are copies of the counts, refreshed whenever the list is read.
+ * database. {@code admins} and {@code users} are copies of the counts, refreshed whenever the list is read.
  */
 @Getter
 @NoArgsConstructor
@@ -27,7 +27,6 @@ public class Customer {
     private String description;
     private long admins;
     private long users;
-    private long request;
     /** Whether people can authenticate. */
     private boolean authentication;
     /** How long a session (and a login token) lasts, in minutes. */

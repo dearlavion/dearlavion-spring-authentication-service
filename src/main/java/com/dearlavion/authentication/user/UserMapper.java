@@ -1,6 +1,7 @@
 package com.dearlavion.authentication.user;
 
 import com.dearlavion.authentication.user.model.AuthType;
+import com.dearlavion.authentication.user.model.AccountType;
 import com.dearlavion.authentication.user.model.User;
 import com.dearlavion.authentication.user.request.UserVoRequest;
 import com.dearlavion.authentication.user.response.UserView;
@@ -24,7 +25,7 @@ public class UserMapper {
         user.setPhone(vo.phone());
         user.setPassword(vo.password() != null ? passwordEncoder.encode(vo.password()) : null);
         // Already gated by the controller (privileged roles need X-Provision-Secret); defaults to USER.
-        if (vo.activeProfile() != null) user.setActiveProfile(vo.activeProfile());
+        if (vo.role() != null) user.setRole(vo.role());
         user.setType(type);
         return user;
     }
@@ -34,15 +35,15 @@ public class UserMapper {
         if (u.lastname() != null) user.setLastname(u.lastname());
         if (u.email() != null) user.setEmail(u.email());
         if (u.phone() != null) user.setPhone(u.phone());
-        if (u.activeProfile() != null) user.setActiveProfile(u.activeProfile());
+        if (u.role() != null) user.setRole(u.role());
         if (u.image() != null) user.setImage(u.image());
     }
 
-    public UserView toView(User user, String roleName, Collection<String> permissions) {
+    public UserView toView(User user, AccountType type, Collection<String> permissions) {
         return new UserView(
                 user.getUsername(), user.getEmail(), user.getFirstname(), user.getLastname(),
-                user.getPhone(), user.getImage(), user.getActiveProfile(), user.isActive(),
-                user.effectiveStatus(), user.getRoleId(), roleName, List.copyOf(permissions)
+                user.getPhone(), user.getImage(), type, user.isActive(),
+                user.getRole(), List.copyOf(permissions)
         );
     }
 }

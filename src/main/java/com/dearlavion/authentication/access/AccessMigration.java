@@ -1,6 +1,6 @@
 package com.dearlavion.authentication.access;
 
-import com.dearlavion.authentication.superadmin.PermissionRole;
+import com.dearlavion.authentication.superadmin.Role;
 import com.dearlavion.authentication.tenant.TenantService;
 import com.dearlavion.authentication.user.model.User;
 import lombok.RequiredArgsConstructor;
@@ -63,6 +63,50 @@ public class AccessMigration implements ApplicationRunner {
         }
         // The old unique index on `name` may have stopped the second built-in from being seeded.
         tenants.seedBuiltInRoles();
+        dropApprovalState();
+        mergeRoleFields();
+    }
+
+    /**
+     * {@code activeProfile}, {@code roleId} and the old READ/MODIFY/BOTH/NONE {@code permission} become one {@code role}: the role they
+     * held, else SUPERADMIN for a superadmin, else ADMIN for an old admin (none stored meant full access, which ADMIN gives), else USER.
+     * An old admin limited to READ, MODIFY or NONE has no matching role, so they become USER (logged). The old {@code permission} is
+     * dropped: users now carry {@code permissions}, which start as BASIC_READ. Safe to run on every start.
+     */
+    private void mergeRoleFields() {
+        List<MongoTemplate> databases = new ArrayList<>();
+        databases.add(tenants.defaultsDb());
+        tenants.projects().forEach(project -> databases.add(tenants.rawDb(project)));
+        for (MongoTemplate db : databases) {
+            Criteria noRole = Criteria.where("role").exists(false);
+            db.updateMulti(Query.query(noRole.and("activeProfile").is("SUPERADMIN")), new Update().set("role", Role.SUPERADMIN), "users");
+            for (Object held : db.getCollection("users").distinct("roleId", String.class)) {
+                if (held == null) continue;
+                db.updateMulti(Query.query(Criteria.where("role").exists(false).and("roleId").is(held)), new Update().set("role", held), "users");
+            }
+            Criteria oldAdmin = Criteria.where("role").exists(false).and("activeProfile").in("ADMIN", "STAFF");
+            long limited = db.updateMulti(Query.query(new Criteria().andOperator(oldAdmin, Criteria.where("permission").in("READ", "MODIFY", "NONE"))),
+                    new Update().set("role", Role.USER), "users").getModifiedCount();
+            if (limited > 0) log.warn("{} old admin(s) were limited to READ, MODIFY or NONE; they are now plain users, give them a role", limited);
+            db.updateMulti(Query.query(Criteria.where("role").exists(false).and("activeProfile").in("ADMIN", "STAFF")), new Update().set("role", Role.ADMIN), "users");
+            db.updateMulti(Query.query(Criteria.where("role").exists(false)), new Update().set("role", Role.USER), "users");
+            db.updateMulti(Query.query(new Criteria().orOperator(Criteria.where("activeProfile").exists(true), Criteria.where("roleId").exists(true),
+                    Criteria.where("permission").exists(true), Criteria.where("bio").exists(true))),
+                    new Update().unset("activeProfile").unset("roleId").unset("permission").unset("bio"), "users");
+        }
+    }
+
+    /**
+     * There is no admin request any more: an account that was still waiting or rejected stays out (inactive), the rest
+     * just lose the old {@code status}, and customers lose the stored request count.
+     */
+    private void dropApprovalState() {
+        for (String project : tenants.projects()) {
+            MongoTemplate db = tenants.rawDb(project);
+            db.updateMulti(Query.query(Criteria.where("status").in("PENDING", "REJECTED")), new Update().set("active", false), "users");
+            db.updateMulti(Query.query(Criteria.where("status").exists(true)), new Update().unset("status"), "users");
+        }
+        tenants.defaultsDb().updateMulti(Query.query(Criteria.where("request").exists(true)), new Update().unset("request"), "customers");
     }
 
     /** Old documents are recognised by {@code key}; the current ones share the collection name in the security database. */
@@ -122,18 +166,18 @@ public class AccessMigration implements ApplicationRunner {
             permissions.addAll(AccessService.RENAMED.getOrDefault(key, List.of(key)));
         }
         List<String> distinct = new ArrayList<>(new LinkedHashSet<>(permissions));
-        PermissionRole existing = defaults.findById(id, PermissionRole.class);
+        Role existing = defaults.findById(id, Role.class);
         // Two customers can each have had a role of this name; they share it only if it grants the same.
         if (existing != null && (existing.isBuiltIn() || !new HashSet<>(existing.getPermissions()).equals(new HashSet<>(distinct)))) {
             id = id + "_" + (scope.equals(PermissionDef.ALL) ? "default" : scope);
-            existing = defaults.findById(id, PermissionRole.class);
+            existing = defaults.findById(id, Role.class);
         }
         if (existing == null) {
             Date created = old.getDate("createdAt");
-            defaults.insert(new PermissionRole(id, old.getString("description"), false, new ArrayList<>(List.of(scope)), distinct,
+            defaults.insert(new Role(id, old.getString("description"), false, new ArrayList<>(List.of(scope)), distinct,
                     old.getString("createdBy"), created == null ? Instant.now() : created.toInstant()));
         } else if (!existing.availableTo(scope)) {
-            defaults.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().addToSet("customers", scope), PermissionRole.class);
+            defaults.updateFirst(Query.query(Criteria.where("id").is(id)), new Update().addToSet("customers", scope), Role.class);
         }
         return id;
     }

@@ -1,6 +1,6 @@
 package com.dearlavion.authentication.security;
 
-import com.dearlavion.authentication.user.model.Role;
+import com.dearlavion.authentication.user.model.AccountType;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -12,7 +12,7 @@ class JwtRoleClaimTest {
 
     @Test
     void loginTokenCarriesEachRole() {
-        for (Role role : Role.values()) {
+        for (AccountType role : AccountType.values()) {
             TokenClaims claims = jwt.verifyToken(jwt.generateToken("sam", "acme", "id-1", role, 60));
             assertThat(claims.role()).isEqualTo(role.name());
             assertThat(claims.userId()).isEqualTo("id-1");

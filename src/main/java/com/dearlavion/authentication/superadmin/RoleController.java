@@ -6,7 +6,6 @@ import com.dearlavion.authentication.common.exception.ConflictException;
 import com.dearlavion.authentication.common.exception.NotFoundException;
 import com.dearlavion.authentication.tenant.TenantService;
 import com.dearlavion.authentication.user.UserService;
-import com.dearlavion.authentication.user.model.Role;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
@@ -32,7 +31,7 @@ public class RoleController {
 
     /** {@code name} is saved as the id. For a PATCH every field is optional. */
     public record RoleRequest(String name, String description, List<String> customers, List<String> permissions) {}
-    public record RolePage(List<PermissionRole> items, long total, int page, int size) {}
+    public record RolePage(List<Role> items, long total, int page, int size) {}
 
     private final TenantService tenants;
     private final UserService userService;
@@ -61,17 +60,17 @@ public class RoleController {
         Criteria match = all.isEmpty() ? new Criteria() : new Criteria().andOperator(all);
         MongoTemplate db = tenants.defaultsDb();
         Query query = Query.query(match).with(Sort.by("id")).skip((long) pageIndex * pageSize).limit(pageSize);
-        return new RolePage(db.find(query, PermissionRole.class), db.count(Query.query(match), PermissionRole.class), pageIndex, pageSize);
+        return new RolePage(db.find(query, Role.class), db.count(Query.query(match), Role.class), pageIndex, pageSize);
     }
 
     @PostMapping
-    public PermissionRole create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+    public Role create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                                  @RequestBody RoleRequest body) {
         if (body == null) throw new BadRequestException("Nothing to create");
         String name = cleanName(body.name());
         checkNameFree(name, null);
         List<String> customers = cleanCustomers(body.customers(), List.of());
-        PermissionRole role = new PermissionRole(name, cleanDescription(body.description()), false, customers,
+        Role role = new Role(name, cleanDescription(body.description()), false, customers,
                 cleanPermissions(body.permissions(), customers), actor.username(), Instant.now());
         insert(role);
         audit.record(actor.username(), "ROLE_CREATE", PermissionDef.ALL, name, null, summary(role));
@@ -79,12 +78,11 @@ public class RoleController {
     }
 
     @PatchMapping("/{id}")
-    public PermissionRole update(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+    public Role update(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                                  @PathVariable String id, @RequestBody RoleRequest body) {
-        PermissionRole role = editable(id);
+        Role role = editable(id);
         if (body == null) throw new BadRequestException("Nothing to update");
         String before = summary(role);
-        Role previousType = role.accountType();
         String name = body.name() == null || body.name().trim().equals(id) ? id : cleanName(body.name());
         if (body.description() != null) role.setDescription(cleanDescription(body.description()));
         if (body.customers() != null) {
@@ -109,11 +107,7 @@ public class RoleController {
             role.setId(name);
             insert(role);
             tenants.projects().forEach(customer -> userService.renameRole(customer, id, name));
-            db.remove(Query.query(Criteria.where("id").is(id)), PermissionRole.class);
-        }
-        if (role.accountType() != previousType) {
-            Role type = role.accountType();
-            tenants.projects().forEach(customer -> userService.syncAccountType(customer, role.getId(), type));
+            db.remove(Query.query(Criteria.where("id").is(id)), Role.class);
         }
         audit.record(actor.username(), "ROLE_UPDATE", PermissionDef.ALL, name, before, summary(role));
         return role;
@@ -122,22 +116,22 @@ public class RoleController {
     @DeleteMapping("/{id}")
     public Map<String, String> delete(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                                       @PathVariable String id) {
-        PermissionRole role = editable(id);
+        Role role = editable(id);
         long holders = tenants.projects().stream().mapToLong(customer -> userService.countWithRole(customer, id)).sum();
         if (holders > 0) throw new ConflictException(holders + (holders == 1 ? " user holds" : " users hold") + " this role; give them another role first");
-        tenants.defaultsDb().remove(Query.query(Criteria.where("id").is(id)), PermissionRole.class);
+        tenants.defaultsDb().remove(Query.query(Criteria.where("id").is(id)), Role.class);
         audit.record(actor.username(), "ROLE_DELETE", PermissionDef.ALL, id, summary(role), null);
         return Map.of("message", "Role deleted");
     }
 
-    private PermissionRole editable(String id) {
-        PermissionRole role = tenants.defaultsDb().findById(id, PermissionRole.class);
+    private Role editable(String id) {
+        Role role = tenants.defaultsDb().findById(id, Role.class);
         if (role == null) throw new NotFoundException("Role not found");
         if (role.isBuiltIn()) throw new BadRequestException("Built-in roles can't be changed or deleted");
         return role;
     }
 
-    private void insert(PermissionRole role) {
+    private void insert(Role role) {
         try {
             tenants.defaultsDb().insert(role);
         } catch (DuplicateKeyException e) {
@@ -148,7 +142,7 @@ public class RoleController {
     /** Names are unique ignoring case. */
     private void checkNameFree(String name, String excludeId) {
         Query query = Query.query(Criteria.where("id").regex("^" + Pattern.quote(name) + "$", "i"));
-        for (PermissionRole found : tenants.defaultsDb().find(query, PermissionRole.class)) {
+        for (Role found : tenants.defaultsDb().find(query, Role.class)) {
             if (!found.getId().equals(excludeId)) throw new ConflictException("A role named \"" + found.getId() + "\" already exists");
         }
     }
@@ -158,7 +152,7 @@ public class RoleController {
         if (name.length() < 2 || name.length() > 60 || !NAME.matcher(name).matches()) {
             throw new BadRequestException("Name must be 2-60 letters, numbers, dots, dashes or underscores, like STORE_MANAGER");
         }
-        if (name.equalsIgnoreCase(PermissionDef.ALL)) throw new BadRequestException("\"" + name + "\" is a reserved name");
+        if (name.equalsIgnoreCase(PermissionDef.ALL) || name.equalsIgnoreCase(Role.SUPERADMIN)) throw new BadRequestException("\"" + name + "\" is a reserved name");
         return name;
     }
 
@@ -190,7 +184,7 @@ public class RoleController {
         return new ArrayList<>(clean);
     }
 
-    private static String summary(PermissionRole r) {
+    private static String summary(Role r) {
         return "customers " + r.getCustomers() + ", permissions " + r.getPermissions();
     }
 }
