@@ -138,6 +138,8 @@ public class UserService {
         if (vo.firstname() != null && !vo.firstname().isBlank()) user.setFirstname(vo.firstname().trim());
         if (vo.lastname() != null && !vo.lastname().isBlank()) user.setLastname(vo.lastname().trim());
         applyRole(user, role);
+        // No password given: the account waits for them to choose one from the emailed invitation, which activates it.
+        if (user.getPassword() == null) user.setActive(false);
         try {
             return db.insert(user);
         } catch (DuplicateKeyException e) {

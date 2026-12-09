@@ -153,6 +153,25 @@ class SuperAdminFlowTest {
                 Map.of("username", username, "email", username + "@" + customer + ".dev", "password", PASSWORD, "roleId", roleId));
     }
 
+    @Test
+    void aUserCreatedWithoutAPasswordIsInvitedAndCannotSignInYet() {
+        String root = superadminToken();
+        String name = unique("inv");
+        ResponseEntity<Map> created = call(HttpMethod.POST, "/superadmin/projects/acme/users", null, root,
+                Map.of("username", name, "email", name + "@acme.dev", "roleId", "USER"));
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(created.getBody()).containsEntry("active", false).containsEntry("pending", true);
+        assertThat(login("acme", name).getStatusCode()).isNotEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> again = call(HttpMethod.POST, "/superadmin/projects/acme/users/" + name + "/invite", null, root, null);
+        assertThat(again.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // A user who already has a password isn't waiting for an invitation.
+        String member = unique("mem");
+        assertThat(createUser(root, "acme", member, "USER").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(status(HttpMethod.POST, "/superadmin/projects/acme/users/" + member + "/invite", null, root, null)).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
     private HttpStatus writeStatus(String token) {
         return status(HttpMethod.POST, "/admin/users", null, token,
                 Map.of("username", unique("w"), "email", unique("e") + "@x.dev", "password", PASSWORD));

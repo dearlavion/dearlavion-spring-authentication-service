@@ -5,6 +5,7 @@ import com.dearlavion.authentication.common.exception.UnauthorizedException;
 import com.dearlavion.authentication.security.JwtTokenService;
 import com.dearlavion.authentication.tenant.TenantService;
 import com.dearlavion.authentication.user.UserService;
+import com.dearlavion.authentication.user.model.AuthType;
 import com.dearlavion.authentication.user.model.User;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,7 +53,10 @@ public class PasswordResetService {
             log.info("Password reset skipped: no account in tenant '{}' matches that email", customer);
             return;
         }
-        String token = jwtTokenService.generatePasswordResetToken(user.getUsername(), customer, fingerprint(user));
+        // A customer's reset links last its own timeout; the superadmin's keep the configured lifetime.
+        boolean security = tenants.isSecurityTenant(customer);
+        long minutes = security ? mailer.defaultTtlMinutes() : tenants.verificationLength(customer).toMinutes();
+        String token = jwtTokenService.generatePasswordResetToken(user.getUsername(), customer, fingerprint(user), minutes * 60);
         String resetUrl = emailedResetUrl(customer);
         if (resetUrl == null) {
             authService.sendResetPasswordEvent(user, token);
@@ -62,7 +66,24 @@ public class PasswordResetService {
             log.info("Password reset email skipped: one was already requested in the last {} seconds", COOLDOWN.toSeconds());
         } else {
             String subject = tenants.isSecurityTenant(customer) ? "Reset your Dear Lavion Security password" : "Reset your password";
-            mailer.send(user.getEmail(), user.getUsername(), token, resetUrl, subject);
+            mailer.send(user.getEmail(), user.getUsername(), token, resetUrl, subject, minutes);
+        }
+    }
+
+    /**
+     * Invites a user created without a password: a single-use link to choose one, which also activates the account. It never
+     * expires (the customer's timeout is for password-reset links). Customers with no reset page configured get the RESET_PASSWORD
+     * event instead.
+     */
+    public void invite(String customer, User user) {
+        String token = jwtTokenService.generatePasswordResetToken(user.getUsername(), customer, fingerprint(user), null);
+        String url = emailedResetUrl(customer);
+        if (url == null) {
+            authService.sendResetPasswordEvent(user, token);
+        } else if (!claimSendSlot(customer + "/" + user.getUsername())) {
+            throw new BadRequestException("An invitation was sent a moment ago; wait a minute before sending another");
+        } else {
+            mailer.sendInvite(user.getEmail(), user.getUsername(), token, url);
         }
     }
 
@@ -78,7 +99,10 @@ public class PasswordResetService {
         if (emailedResetUrl(claims.customer()) != null && newPassword.length() < MIN_EMAILED_PASSWORD) {
             throw new BadRequestException("Password must be at least " + MIN_EMAILED_PASSWORD + " characters");
         }
+        // The first password of an invited account (never had one, not active yet) is what confirms the email: it activates it.
+        boolean invited = user.getPassword() == null && !user.isActive() && user.getType() == AuthType.SIMPLE;
         if (!userService.replacePassword(claims.customer(), user, newPassword)) throw invalid();
+        if (invited) userService.setActive(claims.customer(), claims.username(), true);
     }
 
     /** The reset page this service emails a tenant's users to, or null if the tenant's emails are sent elsewhere. */

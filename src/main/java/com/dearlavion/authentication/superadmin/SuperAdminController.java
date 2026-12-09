@@ -1,6 +1,7 @@
 package com.dearlavion.authentication.superadmin;
 
 import com.dearlavion.authentication.access.AccessService;
+import com.dearlavion.authentication.auth.PasswordResetService;
 import com.dearlavion.authentication.common.exception.BadRequestException;
 import com.dearlavion.authentication.tenant.TenantService;
 import com.dearlavion.authentication.user.UserService;
@@ -49,6 +50,7 @@ public class SuperAdminController {
     private final TenantService tenants;
     private final AuditLog audit;
     private final AccessService access;
+    private final PasswordResetService passwordReset;
 
     @GetMapping("/customers")
     public List<CustomerSummary> customers() {
@@ -190,7 +192,10 @@ public class SuperAdminController {
         return admins;
     }
 
-    /** Creates an account with a role; it can sign in straight away. */
+    /**
+     * Creates an account with a role. Without a password it starts inactive and the user is emailed a link to choose one, which
+     * activates it; with one (older clients) it can sign in straight away.
+     */
     @PostMapping("/projects/{customer}/users")
     public UserView create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                            @PathVariable String customer, @RequestBody CreateUserRequest body) {
@@ -201,13 +206,29 @@ public class SuperAdminController {
         String email = body.email() == null ? "" : body.email().trim().toLowerCase();
         if (!USERNAME.matcher(username).matches()) throw new BadRequestException("Username must be 3-40 letters, numbers, dots, dashes or underscores");
         if (!email.contains("@")) throw new BadRequestException("A valid email is required");
-        if (body.password() == null || body.password().length() < 8) throw new BadRequestException("Password must be at least 8 characters");
+        boolean invite = body.password() == null || body.password().isBlank();
+        if (!invite && body.password().length() < 8) throw new BadRequestException("Password must be at least 8 characters");
         Role role = roleOrThrow(customer, body.roleId());
 
-        UserVoRequest vo = new UserVoRequest(username, body.firstname(), body.lastname(), email, null, body.password(), null, role.getId(), null);
+        UserVoRequest vo = new UserVoRequest(username, body.firstname(), body.lastname(), email, null, invite ? null : body.password(), null, role.getId(), null);
         User created = userService.createAsSuperadmin(customer, vo, role);
         audit.record(actor.username(), "CREATE", customer, username, null, role.getId());
+        if (invite) passwordReset.invite(customer, created);
         return userService.toView(customer, created);
+    }
+
+    /** Sends a new invitation to a user who hasn't chosen a password yet (the last one expired, or never arrived). */
+    @PostMapping("/projects/{customer}/users/{username}/invite")
+    public UserView resendInvite(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+                                 @PathVariable String customer, @PathVariable String username) {
+        tenants.assertCustomer(customer);
+        User target = userService.loadByUsernameOrThrow(customer, username);
+        if (target.getPassword() != null || target.isActive() || target.getType() != com.dearlavion.authentication.user.model.AuthType.SIMPLE) {
+            throw new BadRequestException("This user isn't waiting for an invitation");
+        }
+        passwordReset.invite(customer, target);
+        audit.record(actor.username(), "INVITE", customer, username, null, "invitation sent");
+        return userService.toView(customer, target);
     }
 
     /** Makes a normal user an administrator by giving them an admin role (one that links BASIC_* permissions). */

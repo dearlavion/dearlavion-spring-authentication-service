@@ -100,16 +100,20 @@ public class JwtTokenService {
 
     /** {@code fingerprint} identifies the password being replaced, so the token stops working once it has changed. */
     public String generatePasswordResetToken(String username, String customer, String fingerprint) {
+        return generatePasswordResetToken(username, customer, fingerprint, resetExpiresInSeconds);
+    }
+
+    /** As above, living {@code ttlSeconds}; {@code null} means it never expires (an invitation: it is still single-use). */
+    public String generatePasswordResetToken(String username, String customer, String fingerprint, Long ttlSeconds) {
         Date now = new Date();
-        return Jwts.builder()
+        io.jsonwebtoken.JwtBuilder builder = Jwts.builder()
                 .claim(CLAIM_PASSWORD_FINGERPRINT, fingerprint)
                 .setSubject(username)
                 .claim(CLAIM_TYPE, TYPE_PASSWORD_RESET)
                 .claim(CLAIM_CUSTOMER, customer)
-                .setIssuedAt(now)
-                .setExpiration(new Date(now.getTime() + resetExpiresInSeconds * 1000))
-                .signWith(key, SignatureAlgorithm.HS256)
-                .compact();
+                .setIssuedAt(now);
+        if (ttlSeconds != null) builder.setExpiration(new Date(now.getTime() + ttlSeconds * 1000));
+        return builder.signWith(key, SignatureAlgorithm.HS256).compact();
     }
 
     /** A verified reset token. {@code fingerprint} is null on tokens issued before it existed (and by v1/v2). */

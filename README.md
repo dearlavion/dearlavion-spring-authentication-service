@@ -147,6 +147,12 @@ has it.
   (GET/HEAD read, POST/PUT/PATCH update, DELETE delete) and can't be changed or deleted.
 - **Migration.** At startup older permissions (with a `key` field) and roles (with a `name` field) are converted, keeping copies in
   `permissions_old` and `roles_old`. Old `Admin` and `User` become `ADMIN` and `USER`. Back up the database before the first start.
+- **Invitations.** A superadmin creates a user without a password (`POST /superadmin/projects/{customer}/users`, password omitted): the
+  account starts inactive and `pending`, and the user is emailed a single-use link (the customer's reset page from `PROJECT_RESET_URLS`)
+  that never expires and works once. Choosing a password there activates the account. The customer's `verificationTokenTimeout` is how long
+  its password-reset links last. `POST .../users/{username}/invite`
+  sends a new link. A request that still includes a password creates an active account as before. Customers without a reset page get the
+  RESET_PASSWORD event for notification-service instead.
 - **User permissions.** A user has what their role gives. A superadmin can narrow a user to some of the role's permissions (stored as the
   user's `permissions`, at least one; absent means all of them). Giving a user another role resets it. `GET .../users` returns `permissions`
   (what they have) and `ownPermissions` (the narrowing, or null).

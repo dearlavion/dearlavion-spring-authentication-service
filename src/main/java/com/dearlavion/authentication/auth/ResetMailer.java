@@ -41,6 +41,11 @@ public class ResetMailer {
         this.ttlMinutes = Math.max(1, ttlSeconds / 60);
     }
 
+    /** How long a superadmin reset link works (customers set their own). */
+    public long defaultTtlMinutes() {
+        return ttlMinutes;
+    }
+
     public String securityResetUrl() {
         return securityResetUrl;
     }
@@ -64,8 +69,33 @@ public class ResetMailer {
         return Map.copyOf(urls);
     }
 
+    /** The email that invites a new user to choose their first password. The link never expires; it works once. */
+    public void sendInvite(String to, String username, String token, String url) {
+        JavaMailSender mail = sender.getIfAvailable();
+        if (smtpHost.isBlank() || from.isBlank() || mail == null) {
+            log.warn("Invitation email not sent: set SMTP_HOST and MAIL_FROM (or SMTP_USERNAME)");
+            return;
+        }
+        SimpleMailMessage message = new SimpleMailMessage();
+        message.setFrom(from);
+        message.setTo(to);
+        message.setSubject("Set your password");
+        message.setText("Hi " + username + ",\n\n"
+                + "An account was created for you. Open this link to confirm your email and choose your password:\n"
+                + url + "#token=" + token + "\n\n"
+                + "It works once. If you can't find it later, ask for a new invitation.\n");
+        CompletableFuture.runAsync(() -> {
+            try {
+                mail.send(message);
+                log.info("Invitation email accepted by the mail server");
+            } catch (Exception e) {
+                log.error("Invitation email failed: {}", e.getClass().getSimpleName() + ": " + e.getMessage());
+            }
+        });
+    }
+
     /** Sends in the background, so the response takes the same time whether or not the account exists. */
-    public void send(String to, String username, String token, String resetUrl, String subject) {
+    public void send(String to, String username, String token, String resetUrl, String subject, long minutes) {
         JavaMailSender mail = sender.getIfAvailable();
         if (smtpHost.isBlank() || from.isBlank() || mail == null) {
             log.warn("Password reset email not sent: set SMTP_HOST and MAIL_FROM (or SMTP_USERNAME)");
@@ -78,7 +108,7 @@ public class ResetMailer {
         // The token goes in the URL fragment, which browsers don't send to servers (so it stays out of access logs).
         message.setText("Hi " + username + ",\n\n"
                 + "Open this link to choose a new password:\n" + resetUrl + "#token=" + token + "\n\n"
-                + "It works once and expires in " + ttlMinutes + " minutes. "
+                + "It works once and expires in " + minutes + " minutes. "
                 + "If you didn't ask for this, you can ignore this email.\n");
         CompletableFuture.runAsync(() -> {
             try {
