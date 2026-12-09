@@ -61,7 +61,7 @@ public class AuthController {
     /** The role a caller may actually be given: privileged ones need the provision secret, and SUPERADMIN additionally
      * only exists in the security tenant. Anything else falls back to USER; a role the customer can't assign is refused. */
     private String grantableRole(String wanted, String customer, String secret) {
-        if (wanted == null || wanted.isBlank() || !canProvision(secret)) return Role.USER;
+        if (wanted == null || wanted.isBlank() || !canProvision(secret)) return tenants.defaultUserRole(customer);
         if (Role.SUPERADMIN.equals(wanted)) return tenants.isSecurityTenant(customer) ? Role.SUPERADMIN : Role.USER;
         Role role = access.findRole(wanted);
         if (role == null || !role.availableTo(customer)) throw new BadRequestException("Unknown role: " + wanted);

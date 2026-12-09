@@ -33,9 +33,11 @@ public class SuperAdminController {
     private static final int MAX_PAGE_SIZE = 100;
 
     public record CustomerSummary(String customer, String description, boolean enabled, long admins, long users,
-                                  int sessionTokenTimeout, int verificationTokenTimeout, boolean configured) {}
+                                  int sessionTokenTimeout, int verificationTokenTimeout, boolean configured,
+                                  String defaultUserRole) {}
     /** {@code name} is only read when adding; the timeouts are in minutes. */
-    public record CustomerRequest(String name, String description, Integer sessionTokenTimeout, Integer verificationTokenTimeout) {}
+    public record CustomerRequest(String name, String description, Integer sessionTokenTimeout, Integer verificationTokenTimeout,
+                                  String defaultUserRole) {}
     public record ProjectUser(String customer, UserView user) {}
     public record ProjectUserPage(List<ProjectUser> items, long total, int page, int size) {}
     public record CreateUserRequest(String username, String email, String password, String firstname, String lastname, String roleId) {}
@@ -57,12 +59,13 @@ public class SuperAdminController {
     public CustomerSummary addCustomer(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                                        @RequestBody CustomerRequest body) {
         if (body == null) throw new BadRequestException("Nothing to create");
-        String customer = tenants.addCustomer(body.name(), body.description(), body.sessionTokenTimeout(), body.verificationTokenTimeout());
+        String customer = tenants.addCustomer(body.name(), body.description(), body.sessionTokenTimeout(), body.verificationTokenTimeout(),
+                body.defaultUserRole());
         audit.record(actor.username(), "CUSTOMER_CREATE", customer, customer, null, "created");
         return summary(customer);
     }
 
-    /** Only the description and the two timeouts can be edited. */
+    /** The description, the two timeouts and the default user role can be edited. */
     @PatchMapping("/customers/{customer}")
     public CustomerSummary updateCustomer(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                                           @PathVariable String customer, @RequestBody CustomerRequest body) {
@@ -70,7 +73,8 @@ public class SuperAdminController {
         if (tenants.isSecurityTenant(customer)) throw new BadRequestException("Not a customer");
         if (body == null) throw new BadRequestException("Nothing to update");
         String before = describe(customer);
-        tenants.updateCustomer(customer, body.description(), body.sessionTokenTimeout(), body.verificationTokenTimeout());
+        tenants.updateCustomer(customer, body.description(), body.sessionTokenTimeout(), body.verificationTokenTimeout(),
+                body.defaultUserRole());
         audit.record(actor.username(), "CUSTOMER_UPDATE", customer, customer, before, describe(customer));
         return summary(customer);
     }
@@ -78,7 +82,8 @@ public class SuperAdminController {
     private String describe(String customer) {
         var found = tenants.customer(customer);
         return "session token " + tenants.sessionLength(customer).toMinutes() + "min, verification token "
-                + tenants.verificationLength(customer).toMinutes() + "min, description " + (found.getDescription() == null ? "(none)" : found.getDescription());
+                + tenants.verificationLength(customer).toMinutes() + "min, default user role " + tenants.defaultUserRole(customer)
+                + ", description " + (found.getDescription() == null ? "(none)" : found.getDescription());
     }
 
     /**
@@ -106,7 +111,7 @@ public class SuperAdminController {
         tenants.saveCounts(customer, admins, users);
         return new CustomerSummary(customer, stored.getDescription(), tenants.isEnabled(customer), admins, users,
                 (int) tenants.sessionLength(customer).toMinutes(), (int) tenants.verificationLength(customer).toMinutes(),
-                tenants.isConfigured(customer));
+                tenants.isConfigured(customer), tenants.defaultUserRole(customer));
     }
 
     /** {@code role} is ADMIN (ADMIN and STAFF together) or USER; omitted means everyone. */
@@ -283,7 +288,7 @@ public class SuperAdminController {
 
     @GetMapping("/audit")
     public List<AuditEntry> audit(@RequestParam(defaultValue = "50") int limit) {
-        int n = Math.max(1, Math.min(limit, 200));
+        int n = Math.max(1, Math.min(limit, AuditLog.KEEP));
         return tenants.db(tenants.securityTenant()).find(Query.query(new Criteria())
                 .with(Sort.by(Sort.Direction.DESC, "at")).limit(n), AuditEntry.class);
     }

@@ -550,16 +550,19 @@ class SuperAdminFlowTest {
     void aSuperadminCanAddAndEditACustomer() {
         String root = superadminToken();
         String name = unique("c-");
-        ResponseEntity<Map> added = call(HttpMethod.POST, "/superadmin/customers", null, root, Map.of("name", name));
-        assertThat(added.getBody()).containsEntry("enabled", false).containsEntry("session", 12).containsEntry("configured", false);
-        assertThat(call(HttpMethod.POST, "/superadmin/customers", null, root, Map.of("name", name)).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        Map<String, Object> body = Map.of("name", name, "sessionTokenTimeout", 720, "verificationTokenTimeout", 15);
+        ResponseEntity<Map> added = call(HttpMethod.POST, "/superadmin/customers", null, root, body);
+        assertThat(added.getBody()).containsEntry("enabled", false).containsEntry("sessionTokenTimeout", 720).containsEntry("configured", false);
+        assertThat(call(HttpMethod.POST, "/superadmin/customers", null, root, body).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(call(HttpMethod.POST, "/superadmin/customers", null, root, Map.of("name", unique("c-"))).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(call(HttpMethod.POST, "/superadmin/customers", null, root, Map.of("name", "Not Valid")).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         String path = "/superadmin/customers/" + name;
-        assertThat(call(HttpMethod.PATCH, path, null, root, Map.of("description", "Shop", "session", 2)).getBody())
-                .containsEntry("description", "Shop").containsEntry("session", 2);
-        assertThat(status(HttpMethod.PATCH, path, null, root, Map.of("session", 0))).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(call(HttpMethod.PATCH, path, null, root, Map.of("description", "Shop", "sessionTokenTimeout", 2, "verificationTokenTimeout", 10)).getBody())
+                .containsEntry("description", "Shop").containsEntry("sessionTokenTimeout", 2);
+        assertThat(status(HttpMethod.PATCH, path, null, root, Map.of("sessionTokenTimeout", 0, "verificationTokenTimeout", 10))).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(status(HttpMethod.PATCH, path, null, root, Map.of("description", "Shop"))).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(tenants.defaultsDb().findById(name, Document.class, "customers").keySet())
-                .containsExactlyInAnyOrder("_id", "description", "admins", "users", "request", "authentication", "session");
+                .containsExactlyInAnyOrder("_id", "description", "admins", "users", "authentication", "sessionTokenTimeout", "verificationTokenTimeout");
     }
 
     private ResponseEntity<Map> setProjectEnabled(String root, String customer, boolean enabled) {

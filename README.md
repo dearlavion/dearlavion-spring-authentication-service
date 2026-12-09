@@ -175,7 +175,8 @@ Switching a project off (`enabled: false`) makes its sign-in, sign-up, refresh, 
 keep working until they expire.
 
 First superadmin: add `security` to `CUSTOMERS`, then `POST /auth/register` with `X-Customer: security`, `X-Provision-Secret`, and
-`"role":"SUPERADMIN"`. Decisions are recorded in `audit_log` in the security tenant's database.
+`"role":"SUPERADMIN"`. Decisions are recorded in `audit_log` in the security tenant's database, which keeps only the latest 100 entries (older ones are deleted
+as new ones are added, and when the service starts).
 
 ### Password reset by email
 

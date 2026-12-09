@@ -7,6 +7,7 @@ import com.dearlavion.authentication.common.exception.ConflictException;
 import com.dearlavion.authentication.common.exception.ForbiddenException;
 import com.dearlavion.authentication.session.RefreshToken;
 import com.dearlavion.authentication.superadmin.Role;
+import com.dearlavion.authentication.user.model.AccountType;
 import com.dearlavion.authentication.superadmin.SuperAdminAuthFilter;
 import com.dearlavion.authentication.user.model.User;
 import com.mongodb.client.MongoClient;
@@ -143,14 +144,15 @@ public class TenantService {
         boolean on = old == null || old.getBoolean("enabled", true);
         try {
             return db.insert(new Customer(name, null, 0, 0, on, Customer.DEFAULT_SESSION_TOKEN_TIMEOUT,
-                    Customer.DEFAULT_VERIFICATION_TOKEN_TIMEOUT));
+                    Customer.DEFAULT_VERIFICATION_TOKEN_TIMEOUT, Role.USER));
         } catch (DuplicateKeyException e) {
             return db.findById(name, Customer.class);
         }
     }
 
     /** Adds a customer, with authentication off; its {@code authentication-<name>} database is created on first use. */
-    public String addCustomer(String name, String description, Integer sessionTokenTimeout, Integer verificationTokenTimeout) {
+    public String addCustomer(String name, String description, Integer sessionTokenTimeout, Integer verificationTokenTimeout,
+                              String defaultUserRole) {
         String slug = name == null ? "" : name.trim();
         // Atlas limits database names to 38 bytes, and "authentication-" takes 15.
         if (!CUSTOMER_NAME.matcher(slug).matches() || RESERVED_NAMES.contains(slug)) {
@@ -158,8 +160,9 @@ public class TenantService {
         }
         if (customers().contains(slug)) throw new ConflictException("A customer named \"" + slug + "\" already exists");
         Customer customer = new Customer(slug, cleanDescription(description), 0, 0, false,
-                sessionTokenTimeout == null ? Customer.DEFAULT_SESSION_TOKEN_TIMEOUT : checkSession(sessionTokenTimeout),
-                verificationTokenTimeout == null ? Customer.DEFAULT_VERIFICATION_TOKEN_TIMEOUT : checkVerification(verificationTokenTimeout));
+                checkSession(sessionTokenTimeout),
+                checkVerification(verificationTokenTimeout),
+                blank(defaultUserRole) ? Role.USER : checkDefaultRole(defaultUserRole, slug));
         try {
             template(securityTenant).insert(customer);
         } catch (DuplicateKeyException e) {
@@ -169,13 +172,15 @@ public class TenantService {
         return slug;
     }
 
-    /** Changes the description and/or the timeouts (minutes); {@code null} leaves a value as it is. */
-    public void updateCustomer(String name, String description, Integer sessionTokenTimeout, Integer verificationTokenTimeout) {
+    /** Changes the description, the timeouts (minutes, required) and the default user role; a blank role leaves it as it is. */
+    public void updateCustomer(String name, String description, Integer sessionTokenTimeout, Integer verificationTokenTimeout,
+                               String defaultUserRole) {
         customer(name);
         Update update = new Update();
         if (description != null) update.set("description", cleanDescription(description));
-        if (sessionTokenTimeout != null) update.set("sessionTokenTimeout", checkSession(sessionTokenTimeout));
-        if (verificationTokenTimeout != null) update.set("verificationTokenTimeout", checkVerification(verificationTokenTimeout));
+        update.set("sessionTokenTimeout", checkSession(sessionTokenTimeout));
+        update.set("verificationTokenTimeout", checkVerification(verificationTokenTimeout));
+        if (!blank(defaultUserRole)) update.set("defaultUserRole", checkDefaultRole(defaultUserRole, name));
         if (!update.getUpdateObject().isEmpty()) {
             template(securityTenant).updateFirst(Query.query(Criteria.where("id").is(name)), update, Customer.class);
         }
@@ -184,6 +189,25 @@ public class TenantService {
     public void saveCounts(String name, long admins, long users) {
         template(securityTenant).updateFirst(Query.query(Criteria.where("id").is(name)),
                 new Update().set("admins", admins).set("users", users), Customer.class);
+    }
+
+    /** The role new sign-ups of this customer get. */
+    public String defaultUserRole(String name) {
+        String role = customer(name).getDefaultUserRole();
+        return blank(role) ? Role.USER : role;
+    }
+
+    private static boolean blank(String s) {
+        return s == null || s.isBlank();
+    }
+
+    /** The role must exist, be open to the customer and not make its holders administrators. */
+    private String checkDefaultRole(String roleId, String customer) {
+        Role role = template(securityTenant).findById(roleId.trim(), Role.class);
+        if (role == null) throw new BadRequestException("Unknown role: " + roleId);
+        if (!role.availableTo(customer)) throw new BadRequestException("The role " + roleId + " isn't available to " + customer);
+        if (role.accountType() != AccountType.USER) throw new BadRequestException("The default user role can't be an admin role");
+        return role.getId();
     }
 
     /** How long a session of this project lasts. */
@@ -219,14 +243,16 @@ public class TenantService {
                 new Update().set("sessionTokenTimeout", Customer.DEFAULT_SESSION_TOKEN_TIMEOUT), "customers");
     }
 
-    private static int checkSession(int minutes) {
+    private static int checkSession(Integer minutes) {
+        if (minutes == null) throw new BadRequestException("Session token timeout is required");
         if (minutes < 1 || minutes > MAX_SESSION_TOKEN_TIMEOUT) {
             throw new BadRequestException("Session token timeout must be between 1 and " + MAX_SESSION_TOKEN_TIMEOUT + " minutes");
         }
         return minutes;
     }
 
-    private static int checkVerification(int minutes) {
+    private static int checkVerification(Integer minutes) {
+        if (minutes == null) throw new BadRequestException("Verification token timeout is required");
         if (minutes < 1 || minutes > MAX_VERIFICATION_TOKEN_TIMEOUT) {
             throw new BadRequestException("Verification token timeout must be between 1 and " + MAX_VERIFICATION_TOKEN_TIMEOUT + " minutes");
         }

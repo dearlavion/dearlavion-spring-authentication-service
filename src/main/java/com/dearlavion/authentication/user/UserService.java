@@ -57,7 +57,8 @@ public class UserService {
 
     public User registerUser(String customer, UserVoRequest vo, AuthType type) {
         MongoTemplate db = tenants.db(customer);
-        User user = mapper.toEntity(vo, type);
+        // No role asked for (sign-ups, admin-created users): the customer's default user role.
+        User user = mapper.toEntity(vo.role() == null ? vo.withRole(tenants.defaultUserRole(customer)) : vo, type);
         try {
             return db.insert(user);
         } catch (DuplicateKeyException e) {

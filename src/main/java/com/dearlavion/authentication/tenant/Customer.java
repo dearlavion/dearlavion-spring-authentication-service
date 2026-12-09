@@ -33,4 +33,6 @@ public class Customer {
     private int sessionTokenTimeout;
     /** How long an email verification link works, in minutes. */
     private int verificationTokenTimeout;
+    /** The role new sign-ups get. A role that doesn't make its holders administrators. */
+    private String defaultUserRole = "USER";
 }
