@@ -63,6 +63,13 @@ public class RoleController {
         return new RolePage(db.find(query, Role.class), db.count(Query.query(match), Role.class), pageIndex, pageSize);
     }
 
+    @GetMapping("/{id}")
+    public Role get(@PathVariable String id) {
+        Role role = tenants.defaultsDb().findById(id, Role.class);
+        if (role == null) throw new NotFoundException("Role not found");
+        return role;
+    }
+
     @PostMapping
     public Role create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                                  @RequestBody RoleRequest body) {

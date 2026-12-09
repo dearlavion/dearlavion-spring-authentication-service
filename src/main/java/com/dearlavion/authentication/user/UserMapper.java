@@ -43,7 +43,8 @@ public class UserMapper {
         return new UserView(
                 user.getUsername(), user.getEmail(), user.getFirstname(), user.getLastname(),
                 user.getPhone(), user.getImage(), type, user.isActive(),
-                user.getRole(), List.copyOf(permissions)
+                user.getRole(), List.copyOf(permissions),
+                user.getPermissions() == null ? List.of() : List.copyOf(user.getPermissions())
         );
     }
 }

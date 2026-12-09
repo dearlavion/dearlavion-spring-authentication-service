@@ -1,6 +1,7 @@
 package com.dearlavion.authentication.user;
 
 import com.dearlavion.authentication.access.AccessService;
+import com.dearlavion.authentication.common.exception.BadRequestException;
 import com.dearlavion.authentication.common.exception.ConflictException;
 import com.dearlavion.authentication.common.exception.NotFoundException;
 import com.dearlavion.authentication.common.exception.UnauthorizedException;
@@ -102,6 +103,20 @@ public class UserService {
     public User setActive(String customer, String username, boolean active) {
         User user = loadByUsernameOrThrow(customer, username);
         user.setActive(active);
+        return tenants.db(customer).save(user);
+    }
+
+    /** Replaces the permissions set on the user themselves (the role's come on top). Unknown or unavailable names are refused. */
+    public User setPermissions(String customer, String username, List<String> wanted) {
+        List<String> clean = wanted == null ? List.of() : wanted.stream().filter(p -> p != null && !p.isBlank()).map(String::trim).distinct().toList();
+        if (clean.isEmpty()) throw new BadRequestException("Choose at least one permission");
+        List<String> allowed = tenants.defaultsDb().find(Query.query(Criteria.where("id").in(clean)
+                .and("customers").in(com.dearlavion.authentication.access.PermissionDef.ALL, customer)),
+                com.dearlavion.authentication.access.PermissionDef.class).stream().map(com.dearlavion.authentication.access.PermissionDef::getId).toList();
+        List<String> refused = clean.stream().filter(p -> !allowed.contains(p)).toList();
+        if (!refused.isEmpty()) throw new BadRequestException("Not available to " + customer + ": " + String.join(", ", refused));
+        User user = loadByUsernameOrThrow(customer, username);
+        user.setPermissions(new ArrayList<>(clean));
         return tenants.db(customer).save(user);
     }
 

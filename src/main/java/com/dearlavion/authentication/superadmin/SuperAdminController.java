@@ -128,6 +128,12 @@ public class SuperAdminController {
      * Users across projects (or one, with {@code customer}), ordered by project then username. Each project is its own
      * database, so the page is cut from per-project counts: only the projects the page actually touches are read.
      */
+    @GetMapping("/projects/{customer}/users/{username}")
+    public UserView user(@PathVariable String customer, @PathVariable String username) {
+        tenants.assertCustomer(customer);
+        return userService.toView(customer, userService.loadByUsernameOrThrow(customer, username));
+    }
+
     @GetMapping("/users")
     public ProjectUserPage allUsers(@RequestParam(required = false) String customer,
                                     @RequestParam(required = false) String role,
@@ -260,6 +266,18 @@ public class SuperAdminController {
         boolean active = Boolean.TRUE.equals(body.get("active"));
         User saved = userService.setActive(customer, username, active);
         audit.record(actor.username(), active ? "ACTIVATE" : "DEACTIVATE", customer, username, String.valueOf(target.isActive()), String.valueOf(active));
+        return userService.toView(customer, saved);
+    }
+
+    @PatchMapping("/projects/{customer}/users/{username}/permissions")
+    public UserView setPermissions(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
+                                   @PathVariable String customer, @PathVariable String username, @RequestBody Map<String, List<String>> body) {
+        tenants.assertCustomer(customer);
+        User target = userService.loadByUsernameOrThrow(customer, username);
+        if (Role.SUPERADMIN.equals(target.getRole())) throw new BadRequestException("Superadmin accounts can't be changed here");
+        String before = String.valueOf(target.getPermissions());
+        User saved = userService.setPermissions(customer, username, body == null ? null : body.get("permissions"));
+        audit.record(actor.username(), "PERMISSIONS_SET", customer, username, before, String.valueOf(saved.getPermissions()));
         return userService.toView(customer, saved);
     }
 

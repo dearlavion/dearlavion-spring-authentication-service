@@ -68,6 +68,13 @@ public class PermissionController {
         return new PermissionPage(db.find(query, PermissionDef.class), db.count(Query.query(match), PermissionDef.class), pageIndex, pageSize);
     }
 
+    @GetMapping("/{id}")
+    public PermissionDef get(@PathVariable String id) {
+        PermissionDef permission = tenants.defaultsDb().findById(id, PermissionDef.class);
+        if (permission == null) throw new NotFoundException("Permission not found");
+        return permission;
+    }
+
     @PostMapping
     public PermissionDef create(@RequestAttribute(SuperAdminAuthFilter.SUPERADMIN_ATTRIBUTE) SuperAdminRequestUser actor,
                                 @RequestBody PermissionRequest body) {
