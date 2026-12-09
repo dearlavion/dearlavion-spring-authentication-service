@@ -147,6 +147,9 @@ has it.
   (GET/HEAD read, POST/PUT/PATCH update, DELETE delete) and can't be changed or deleted.
 - **Migration.** At startup older permissions (with a `key` field) and roles (with a `name` field) are converted, keeping copies in
   `permissions_old` and `roles_old`. Old `Admin` and `User` become `ADMIN` and `USER`. Back up the database before the first start.
+- **User permissions.** A user has what their role gives. A superadmin can narrow a user to some of the role's permissions (stored as the
+  user's `permissions`, at least one; absent means all of them). Giving a user another role resets it. `GET .../users` returns `permissions`
+  (what they have) and `ownPermissions` (the narrowing, or null).
 - **Users.** `users` documents hold `role`. At startup `activeProfile`, `roleId` and the old `permission` are merged into it: the
   role they held, else `SUPERADMIN`, else `ADMIN` for an old admin (none stored meant full access), else `USER`. An old admin
   limited to READ, MODIFY or NONE becomes `USER` (logged).

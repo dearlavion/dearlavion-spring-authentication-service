@@ -5,7 +5,6 @@ import lombok.Setter;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -46,7 +45,7 @@ public class User {
     /** The role this user holds: the id of a role in the security tenant's {@code roles} collection, or SUPERADMIN. Defaults to USER. */
     private String role = "USER";
 
-    /** What this user may do besides what their role gives them (permission names). New users start with BASIC_READ. */
-    private List<String> permissions = new ArrayList<>(List.of("BASIC_READ"));
+    /** The permissions of their role this user actually has (a subset of it). Null means all of them. Giving a user another role resets it. */
+    private List<String> permissions;
 
 }

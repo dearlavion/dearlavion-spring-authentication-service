@@ -44,7 +44,7 @@ public class UserMapper {
                 user.getUsername(), user.getEmail(), user.getFirstname(), user.getLastname(),
                 user.getPhone(), user.getImage(), type, user.isActive(),
                 user.getRole(), List.copyOf(permissions),
-                user.getPermissions() == null ? List.of() : List.copyOf(user.getPermissions())
+                user.getPermissions() == null ? null : List.copyOf(user.getPermissions())
         );
     }
 }

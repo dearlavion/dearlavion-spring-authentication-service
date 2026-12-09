@@ -106,17 +106,15 @@ public class UserService {
         return tenants.db(customer).save(user);
     }
 
-    /** Replaces the permissions set on the user themselves (the role's come on top). Unknown or unavailable names are refused. */
+    /** Narrows the user to some of their role's permissions. At least one; each must be one the role gives. */
     public User setPermissions(String customer, String username, List<String> wanted) {
         List<String> clean = wanted == null ? List.of() : wanted.stream().filter(p -> p != null && !p.isBlank()).map(String::trim).distinct().toList();
         if (clean.isEmpty()) throw new BadRequestException("Choose at least one permission");
-        List<String> allowed = tenants.defaultsDb().find(Query.query(Criteria.where("id").in(clean)
-                .and("customers").in(com.dearlavion.authentication.access.PermissionDef.ALL, customer)),
-                com.dearlavion.authentication.access.PermissionDef.class).stream().map(com.dearlavion.authentication.access.PermissionDef::getId).toList();
-        List<String> refused = clean.stream().filter(p -> !allowed.contains(p)).toList();
-        if (!refused.isEmpty()) throw new BadRequestException("Not available to " + customer + ": " + String.join(", ", refused));
         User user = loadByUsernameOrThrow(customer, username);
-        user.setPermissions(new ArrayList<>(clean));
+        java.util.Set<String> given = access.permissionsOfRole(customer, access.findRole(user.getRole()));
+        List<String> refused = clean.stream().filter(p -> !given.contains(p)).toList();
+        if (!refused.isEmpty()) throw new BadRequestException("Not given by the role " + user.getRole() + ": " + String.join(", ", refused));
+        user.setPermissions(new java.util.ArrayList<>(clean));
         return tenants.db(customer).save(user);
     }
 
@@ -155,6 +153,7 @@ public class UserService {
 
     private static void applyRole(User user, Role role) {
         user.setRole(role.getId());
+        user.setPermissions(null); // a new role starts with everything it gives
     }
 
     public long countWithRole(String customer, String roleId) {

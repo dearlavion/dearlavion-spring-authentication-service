@@ -205,7 +205,7 @@ class SuperAdminFlowTest {
     }
 
     @Test
-    void everyUserKeepsTheirOwnReadAndTheRoleAddsTheRest() {
+    void aRoleWithOnlyUpdateCanCreateButNotReadAndOneWithNothingCanDoNeither() {
         String root = superadminToken();
         String writerRole = createRole(root, "acme", unique("Writer"), "ADMIN", List.of("BASIC_UPDATE"));
         String emptyRole = createRole(root, "acme", unique("Nobody"), "ADMIN", List.of());
@@ -215,14 +215,13 @@ class SuperAdminFlowTest {
         assertThat(createUser(root, "acme", nobody, emptyRole).getStatusCode()).isEqualTo(HttpStatus.OK);
 
         String writerToken = token("acme", writer);
-        // BASIC_READ is on every user from the start, so a role limited to update still reads.
-        assertThat(readStatus(writerToken)).isEqualTo(HttpStatus.OK);
+        assertThat(readStatus(writerToken)).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(writeStatus(writerToken)).isEqualTo(HttpStatus.OK);
 
         String nobodyToken = token("acme", nobody);
-        assertThat(readStatus(nobodyToken)).isEqualTo(HttpStatus.OK);
+        assertThat(readStatus(nobodyToken)).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(writeStatus(nobodyToken)).isEqualTo(HttpStatus.FORBIDDEN);
-        assertThat(rest.postForEntity("/auth/verify", Map.of("token", nobodyToken), Map.class).getBody()).containsEntry("permission", "READ");
+        assertThat(rest.postForEntity("/auth/verify", Map.of("token", nobodyToken), Map.class).getBody()).containsEntry("permission", "NONE");
     }
 
     @Test
@@ -240,7 +239,7 @@ class SuperAdminFlowTest {
         // update: PATCH and POST work, but not read or delete.
         String updaterToken = token("acme", updater);
         assertThat(status(HttpMethod.PATCH, "/admin/users/" + target, null, updaterToken, Map.of("firstname", "X"))).isEqualTo(HttpStatus.OK);
-        assertThat(readStatus(updaterToken)).isEqualTo(HttpStatus.OK);  // every user starts with BASIC_READ
+        assertThat(readStatus(updaterToken)).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(writeStatus(updaterToken)).isEqualTo(HttpStatus.OK);  // POST needs BASIC_UPDATE too
         assertThat(status(HttpMethod.DELETE, "/admin/users/" + target, null, updaterToken, null)).isEqualTo(HttpStatus.FORBIDDEN);
 

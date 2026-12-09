@@ -57,10 +57,19 @@ public class AccessService {
         return permissionsOf(customer, user, findRole(user.getRole()));
     }
 
-    /** {@code role} is the user's role document, null if it has none or no longer exists (then only their own permissions count). */
+    /**
+     * What the user may do: the permissions of their role, narrowed to the ones set on the user if any. {@code role} is the user's
+     * role document, null if it has none or no longer exists (then nothing).
+     */
     public Set<String> permissionsOf(String customer, User user, Role role) {
+        Set<String> keys = permissionsOfRole(customer, role);
+        if (user.getPermissions() != null) keys.retainAll(user.getPermissions());
+        return keys;
+    }
+
+    /** Everything a role gives a customer's user: {@code ALL} means every permission open to that customer. */
+    public Set<String> permissionsOfRole(String customer, Role role) {
         Set<String> keys = new TreeSet<>();
-        if (user.getPermissions() != null) keys.addAll(user.getPermissions());
         if (role == null || role.getPermissions() == null) return keys;
         if (role.getPermissions().contains(PermissionDef.ALL)) {
             tenants.defaultsDb().find(Query.query(Criteria.where("customers").in(PermissionDef.ALL, customer)), PermissionDef.class)
