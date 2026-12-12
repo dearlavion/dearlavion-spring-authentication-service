@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import java.security.Key;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -88,7 +89,9 @@ public class JwtTokenService {
             if (TYPE_PASSWORD_RESET.equals(claims.get(CLAIM_TYPE, String.class))) return null;
             String username = claims.getSubject() != null ? claims.getSubject() : claims.get(CLAIM_USERNAME, String.class);
             if (username == null) return null;
-            return new TokenClaims(username, claims.get(CLAIM_CUSTOMER, String.class), claims.get(CLAIM_USER_ID, String.class));
+            List<String> permissions = claims.get("permissions", List.class);
+            return new TokenClaims(username, claims.get(CLAIM_CUSTOMER, String.class), claims.get(CLAIM_USER_ID, String.class),
+                    claims.get("role", String.class), permissions == null ? null : List.copyOf(permissions));
         } catch (Exception e) {
             return null;
         }
