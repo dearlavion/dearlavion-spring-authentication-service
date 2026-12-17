@@ -46,11 +46,11 @@ app:
   # Secret required (via X-Provision-Secret) to set a privileged role at register/update time.
   # Empty => privileged roles can never be assigned through the API (fail closed).
   provision-secret: ${PROVISION_SECRET:}
-  # Base64 HMAC secret. Defaults to the exact key the Java v1 JwtService bakes in and the NestJS v2
-  # configuration.ts falls back to (V1_JWT_KEY), so v1-, v2- and v3-issued tokens interoperate out
-  # of the box — same rule v2 follows. Override JWT_SECRET per environment; anywhere the secret
-  # actually matters it must be set, since this default is in public source.
-  jwt-secret-base64: ${JWT_SECRET:5B6F7D3E2A9C4B8E0A1F6D9B3E7A2C9D4F8E5B6C3A7B1D6F4C9A3E8D2B5F7A1}
+  # Base64 HMAC secret, no default (F-01): a committed default let anyone mint valid tokens for
+  # any user/tenant/role. JWT_SECRET must be set per environment to a base64 value that decodes
+  # to at least 32 bytes and is not the retired v1/v2 default; JwtTokenService fails startup with
+  # an actionable error otherwise. v1/v2 interop still works once an operator sets v1's real key.
+  jwt-secret-base64: ${JWT_SECRET:}
   jwt-expires-in-seconds: ${JWT_EXPIRES_IN_SECONDS:86400}
   jwt-reset-expires-in-seconds: ${JWT_RESET_EXPIRES_IN_SECONDS:900}
   # The superadmin dashboard's reset page; the emailed link is this plus #token=... . Always taken from configuration,

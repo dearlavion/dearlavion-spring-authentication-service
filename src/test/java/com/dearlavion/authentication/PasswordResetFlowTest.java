@@ -1,6 +1,7 @@
 package com.dearlavion.authentication;
 
 import com.dearlavion.authentication.security.JwtTokenService;
+import com.dearlavion.authentication.security.JwtTestSecrets;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,7 +41,7 @@ import static org.mockito.Mockito.verify;
                 "app.kafka-enabled=false",
                 "app.google-enabled=false",
                 "app.provision-secret=test-provision-secret",
-                "app.jwt-secret-base64=NUI2RjdEM0UyQTlDNEI4RTBBMUY2RDlCM0U3QTJDOUQ0RjhFNUI2QzNBN0IxRDZGNEM5QTNFOEQyQjVGN0Ex",
+                "app.jwt-secret-base64=" + JwtTestSecrets.VALID_TEST_SECRET_BASE64,
                 "app.jwt-expires-in-seconds=60",
                 "app.jwt-reset-expires-in-seconds=600",
                 "app.security-reset-url=http://ui.test/reset-password",

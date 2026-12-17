@@ -180,7 +180,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $AUTH/auth/login \
 | `PROVISION_SECRET` | *(unset)* | Required via `X-Provision-Secret` to assign an admin role at register/patch. Unset ⇒ privileged roles can't be set via the API. |
 | `MONGODB_URI` | `…/authentication?…` | Base connection to the cluster. Every query is routed to `authentication-<customer>`, so the DB in this URI is just the base default. |
 | `PORT` | `9081` | HTTP port. **Defaults to `9082`** so v3 can run beside v2 on 9081 — set it explicitly when v3 *is* the instance clients talk to. |
-| `JWT_SECRET` | *(unset)* | Base64 HS256 secret; defaults to the shared v1/v2 key so tokens interoperate. Override per environment — the default is in public source. |
+| `JWT_SECRET` | *(none — required)* | Base64 HS256 secret; no default (F-01). Must decode to ≥32 bytes and must not be the retired v1/v2 default — startup fails otherwise. Generate with `openssl rand -base64 48`. |
 | `KAFKA_ENABLED` / `GOOGLE_ENABLED` | `false` | Disable broker / Google OAuth for local dev. Kafka defaults to enabled and will retry a missing broker noisily. |
 
 **consuming backend (per customer)**

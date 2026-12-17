@@ -9,7 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JwtRoleClaimTest {
 
     private final JwtTokenService jwt =
-            new JwtTokenService("dGVzdC1vbmx5LXNpZ25pbmcta2V5LWZvci11bml0LXRlc3RzLTEyMzQ1Njc4", 60, 60);
+            new JwtTokenService(JwtTestSecrets.VALID_TEST_SECRET_BASE64, 60, 60);
 
     @Test
     void loginTokenCarriesTheRoleAndPermissions() {

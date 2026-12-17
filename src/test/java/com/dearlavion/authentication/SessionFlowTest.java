@@ -1,6 +1,7 @@
 package com.dearlavion.authentication;
 
 import com.dearlavion.authentication.security.JwtTokenService;
+import com.dearlavion.authentication.security.JwtTestSecrets;
 import com.dearlavion.authentication.user.UserService;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,7 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
                 "app.kafka-enabled=false",
                 "app.google-enabled=false",
                 "app.provision-secret=test-provision-secret",
-                "app.jwt-secret-base64=NUI2RjdEM0UyQTlDNEI4RTBBMUY2RDlCM0U3QTJDOUQ0RjhFNUI2QzNBN0IxRDZGNEM5QTNFOEQyQjVGN0Ex",
+                "app.jwt-secret-base64=" + JwtTestSecrets.VALID_TEST_SECRET_BASE64,
                 "app.jwt-expires-in-seconds=60",
                 "app.jwt-reset-expires-in-seconds=30",
                 "app.session-cookie-path=/api/v1/auth",

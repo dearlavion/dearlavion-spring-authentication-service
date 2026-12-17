@@ -10,19 +10,15 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.security.Key;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Issues and verifies JWTs, byte-compatible with the original Java v1 JwtService and the NestJS
- * v2 JwtService: HS256, key = the base64-decoded secret, login token payload
- * {@code {username, customer, sub: username, iat, exp}}, reset token payload
- * {@code {sub: username, customer, type: 'PASSWORD_RESET', iat, exp}}. Using the same key +
- * algorithm + claim shape across all three stacks means tokens issued by any one of them verify
- * on any of the others.
- */
+// Issues and verifies JWTs (HS256); app.jwt-secret-base64 has no default and must be real (F-01).
 @Service
 public class JwtTokenService {
 
@@ -33,6 +29,13 @@ public class JwtTokenService {
     private static final String TYPE_PASSWORD_RESET = "PASSWORD_RESET";
     private static final String CLAIM_PASSWORD_FINGERPRINT = "pwf";
 
+    private static final int MIN_KEY_BYTES = 32;
+    private static final int HMAC_BLOCK_SIZE_BYTES = 64;
+
+    // Digest of the HMAC-normalised retired key: zero-extending it to the block size yields the same HMAC.
+    private static final byte[] DENYLISTED_KEY_SHA256 = HexFormat.of().parseHex(
+            "b686f0dbad29e5c277bd6ad193fcf89cc0e6a13c2a953238c7479b8df4a6a3eb");
+
     private final Key key;
     private final long expiresInSeconds;
     private final long resetExpiresInSeconds;
@@ -42,9 +45,47 @@ public class JwtTokenService {
             @Value("${app.jwt-expires-in-seconds}") long expiresInSeconds,
             @Value("${app.jwt-reset-expires-in-seconds}") long resetExpiresInSeconds
     ) {
-        this.key = Keys.hmacShaKeyFor(Decoders.BASE64.decode(secretBase64));
+        this.key = Keys.hmacShaKeyFor(validateAndDecode(secretBase64));
         this.expiresInSeconds = expiresInSeconds;
         this.resetExpiresInSeconds = resetExpiresInSeconds;
+    }
+
+    private static byte[] validateAndDecode(String secretBase64) {
+        if (secretBase64 == null || secretBase64.isBlank()) {
+            throw new JwtSigningKeyMisconfiguredException("must be set (JWT_SECRET is unset or blank)");
+        }
+        byte[] decoded;
+        try {
+            decoded = Decoders.BASE64.decode(secretBase64.trim());
+        } catch (RuntimeException e) {
+            throw new JwtSigningKeyMisconfiguredException("must be valid base64");
+        }
+        if (decoded.length < MIN_KEY_BYTES) {
+            throw new JwtSigningKeyMisconfiguredException(
+                    "must decode to at least " + MIN_KEY_BYTES + " bytes (HS256 needs a 256-bit key)");
+        }
+        if (MessageDigest.isEqual(sha256(normaliseHmacKey(decoded)), DENYLISTED_KEY_SHA256)) {
+            throw new JwtSigningKeyMisconfiguredException(
+                    "must not be the retired v1/v2 default key — it is public in git history and no longer safe to use");
+        }
+        return decoded;
+    }
+
+    // RFC 2104 HMAC key normalisation: keys longer than the block size are hashed first, then every
+    // key is right-zero-padded to the block size. Keys that normalise the same produce the same HMAC.
+    private static byte[] normaliseHmacKey(byte[] key) {
+        byte[] base = key.length > HMAC_BLOCK_SIZE_BYTES ? sha256(key) : key;
+        byte[] padded = new byte[HMAC_BLOCK_SIZE_BYTES];
+        System.arraycopy(base, 0, padded, 0, base.length);
+        return padded;
+    }
+
+    private static byte[] sha256(byte[] value) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(value);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
     }
 
     /** Login token, stamped with the caller's customer/tenant. */

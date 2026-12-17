@@ -11,6 +11,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
+import com.dearlavion.authentication.security.JwtTestSecrets;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.MongoDBContainer;
@@ -42,7 +43,7 @@ class AuthServiceIntegrationTest {
         registry.add("app.kafka-enabled", () -> "false");
         registry.add("app.google-enabled", () -> "false");
         registry.add("app.provision-secret", () -> "test-provision-secret");
-        registry.add("app.jwt-secret-base64", () -> "NUI2RjdEM0UyQTlDNEI4RTBBMUY2RDlCM0U3QTJDOUQ0RjhFNUI2QzNBN0IxRDZGNEM5QTNFOEQyQjVGN0Ex");
+        registry.add("app.jwt-secret-base64", () -> JwtTestSecrets.VALID_TEST_SECRET_BASE64);
         registry.add("app.jwt-expires-in-seconds", () -> "60");
         registry.add("app.jwt-reset-expires-in-seconds", () -> "30");
     }
